@@ -559,7 +559,7 @@ test('down vl con host NUOVO nato con la morte del canale: la barriera del recup
   await assert.rejects(() => w.runtime.up(CELLA), (e) => e.status === 409 && e.fleetCode === 'STOP_UNKNOWN');
 });
 
-// --- S3 giro 3: l'UNICO blocco e' la barriera dell'host --------------------
+// --- l'UNICO blocco e' la barriera dell'host --------------------
 //
 // Record INCERTO la cui unica prova mancante e' la barriera dell'host: fase
 // `creating` con un bootId di un ALTRO avvio (prova di boot: il lancio e'

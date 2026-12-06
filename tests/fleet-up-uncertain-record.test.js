@@ -1,6 +1,6 @@
 'use strict';
-// 0.9.83 strato S3 (D4) — l'up rivaluta un record «incerto» invece di
-// rifiutarlo a priori. Controprove obbligatorie del disegno D4:
+// L'up rivaluta un record «incerto» invece di
+// rifiutarlo a priori. Casi verificati:
 // morto provato su v1 completo incerto e su v2 incerto -> up 200 con record
 // vecchio in quarantena; supervisore vivo -> 409 STOP_UNKNOWN con prove;
 // omonima presente -> 409 con SESSION_PRESENT; lease grace -> 409; record

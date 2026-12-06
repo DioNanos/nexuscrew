@@ -215,4 +215,17 @@ describe('VlNodeEvents — la conversazione del nodo, in sola lettura', () => {
     expect(vi.mocked(getVlNodeEvents).mock.calls[0][2], 'generazione nuova: cursore da zero').toBe(0);
     expect(screen.queryByText('della generazione vecchia')).toBeNull();
   }, 10000);
+
+  it('su vista sospesa refreshSignal non avvia una lettura esplicita', async () => {
+    vi.mocked(getVlNodeEvents).mockResolvedValue({
+      events: [{ seq: 1, kind: 'text', text: 'snapshot' }], cursor: 1,
+    });
+    const vista = mount({ sospeso: true, refreshSignal: 0 });
+    await waitFor(() => expect(screen.getByText('snapshot')).toBeTruthy());
+    expect(vi.mocked(getVlNodeEvents)).toHaveBeenCalledTimes(1);
+
+    vista.rerender(<VlNodeEvents token="token" nodeId={NODE_ID} route={[]} sospeso refreshSignal={1} />);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(vi.mocked(getVlNodeEvents)).toHaveBeenCalledTimes(1);
+  });
 });

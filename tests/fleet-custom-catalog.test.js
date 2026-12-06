@@ -30,7 +30,7 @@ const { requirePiComposer, loadPiExtensionFile } = require('./helpers/pi-real-co
 // Insiemi ammessi dallo schema codex-vl (stessi di fleet-catalog-schema).
 const APPLY_PATCH = new Set([null, 'freeform']);
 const WEB_SEARCH = new Set(['text', 'text_and_image']);
-const EFFORT = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const EFFORT = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 function tempHome(prefix) {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -279,4 +279,115 @@ test('customCatalogFor: model selezionato non in lista -> fallback al primo desc
   const res = customCatalogFor({ providerId: 'deepseek' }, 'nonexistent', [{ id: 'a', engine: 'e', contextWindow: 200000 }], h);
   assert.ok(res, 'con descrittori dichiarati non ritorna null anche se il model non matcha');
   assert.equal(res.contextWindow, 200000, 'fallback al primo descrittore');
+});
+
+test('vision true/false propagato a Pi (writePiProviderExtension) e codex (customCatalogFor)', async (t) => {
+  const mk = (engine) => [
+    { id: 'm-vis', engine, contextWindow: 131072, maxTokens: 16384, vision: true, reasoning: true },
+    { id: 'm-txt', engine, contextWindow: 131072, maxTokens: 16384, vision: false, reasoning: false },
+  ];
+  const defs = parseDefinitions({
+    schemaVersion: 1, models: [...mk('pi.custom'), ...mk('codex-vl.custom')], cells: [],
+    engines: [
+      { id: 'my-pi', label: 'Pi', managed: { client: 'pi', provider: 'custom', providerId: 'bonsai', protocol: 'openai-completions', displayName: 'Bonsai', baseUrl: 'https://api.bonsai.example/v1', envKey: 'BONSAI_KEY', model: 'm-vis' } },
+      { id: 'my-codex', label: 'Codex', managed: { client: 'codex-vl', provider: 'custom', providerId: 'bonsai', displayName: 'Bonsai', baseUrl: 'https://api.bonsai.example/v1', envKey: 'BONSAI_KEY', model: 'm-vis' } },
+    ],
+  });
+  assert.ok(defs);
+  const extraModels = extraModelsFrom(defs);
+  const home = withBinary(withBinary(tempHome('nc-vision-'), 'pi'), 'codex-vl');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const rPi = resolveManagedEngine(defs.engines[0], { id: 'test-cell' }, { home, env: { BONSAI_KEY: 'k' }, extraModels });
+  assert.equal(rPi.ok, true, rPi.ok ? '' : rPi.reason);
+  const tsPath = rPi.engine.args[rPi.engine.args.indexOf('--extension') + 1];
+  const piCfg = NODE_MAJOR >= 22
+    ? (await loadPiExtensionFile(tsPath)).config
+    : JSON.parse(fs.readFileSync(tsPath, 'utf8').match(/registerProvider\([^,]+,\s*([\s\S]+)\);/)[1]);
+  assert.deepEqual(piCfg.models.find((m) => m.id === 'm-vis').input, ['text', 'image']);
+  assert.deepEqual(piCfg.models.find((m) => m.id === 'm-txt').input, ['text']);
+  const rCodex = resolveManagedEngine(defs.engines[1], { id: 'test-cell' }, { home, env: { BONSAI_KEY: 'k' }, extraModels });
+  assert.equal(rCodex.ok, true, rCodex.ok ? '' : rCodex.reason);
+  const catPath = JSON.parse(rCodex.engine.args.find((a) => a.startsWith('model_catalog_json=')).slice('model_catalog_json='.length));
+  const catModels = JSON.parse(fs.readFileSync(catPath, 'utf8')).models;
+  assert.deepEqual(catModels.find((m) => m.slug === 'm-vis').input_modalities, ['text', 'image']);
+  assert.deepEqual(catModels.find((m) => m.slug === 'm-txt').input_modalities, ['text']);
+});
+
+test('effortLevels, defaultEffortLevel e autoCompactTokenLimit nel catalogo codex e in validazione', (t) => {
+  const defs = parseDefinitions({
+    schemaVersion: 1, engines: [], cells: [],
+    models: [
+      { id: 'bonsai-2.5', engine: 'codex-vl.custom', contextWindow: 131072, maxTokens: 16384, reasoning: true, effortLevels: ['low', 'medium', 'xhigh'], defaultEffortLevel: 'medium', autoCompactTokenLimit: 96000 },
+      { id: 'legacy-reason', engine: 'codex-vl.custom', contextWindow: 128000, maxTokens: 16384, reasoning: true },
+      { id: 'legacy-plain', engine: 'codex-vl.custom', contextWindow: 128000, maxTokens: 16384, reasoning: false },
+    ],
+  });
+  assert.ok(defs);
+  const h = tempHome('nc-effort-catalog-');
+  t.after(() => fs.rmSync(h, { recursive: true, force: true }));
+  const res = customCatalogFor({ providerId: 'test-node' }, 'bonsai-2.5', declaredModelsFor(extraModelsFrom(defs), 'codex-vl.custom'), h);
+  const models = JSON.parse(fs.readFileSync(res.catalogPath, 'utf8')).models;
+  const bonsai = models.find((m) => m.slug === 'bonsai-2.5');
+  assert.equal(bonsai.default_reasoning_level, 'medium');
+  assert.deepEqual(bonsai.supported_reasoning_levels.map((l) => l.effort), ['low', 'medium', 'xhigh']);
+  assert.equal(bonsai.auto_compact_token_limit, 96000);
+  assert.ok(EFFORT.has(bonsai.default_reasoning_level));
+  const legR = models.find((m) => m.slug === 'legacy-reason');
+  assert.equal(legR.default_reasoning_level, 'high');
+  assert.deepEqual(legR.supported_reasoning_levels.map((l) => l.effort), ['low', 'high', 'max']);
+  assert.equal(Object.hasOwn(legR, 'auto_compact_token_limit'), false);
+  const legP = models.find((m) => m.slug === 'legacy-plain');
+  assert.equal(legP.default_reasoning_level, 'medium');
+  assert.deepEqual(legP.supported_reasoning_levels.map((l) => l.effort), ['low', 'medium', 'high']);
+  assert.equal(Object.hasOwn(legP, 'auto_compact_token_limit'), false);
+  const base = (model) => parseDefinitions({ schemaVersion: 1, models: [model], engines: [], cells: [] });
+  assert.equal(base({ id: 'bad1', engine: 'e', effortLevels: ['low', 'medium'], defaultEffortLevel: 'xhigh' }), null);
+  assert.equal(base({ id: 'bad2', engine: 'e', defaultEffortLevel: 'medium' }), null);
+  for (const bad of [0, -10, 1.5, '96000', null, 100000001]) {
+    assert.equal(base({ id: 'bad3', engine: 'e', autoCompactTokenLimit: bad }), null, `rifiuta ${JSON.stringify(bad)}`);
+  }
+
+  // Compatibilita' storica: livelli custom (es. "custom-level") e nomi di Object.prototype
+  // ammessi come token ("constructor") si leggono e ricevono description generica, mai undefined.
+  const customDefs = parseDefinitions({
+    schemaVersion: 1, engines: [], cells: [],
+    models: [
+      { id: 'm-custom', engine: 'codex-vl.custom', effortLevels: ['custom-level', 'constructor'], defaultEffortLevel: 'custom-level' },
+    ],
+  });
+  assert.ok(customDefs, 'fleet.json con effortLevels ["custom-level", "constructor"] resta leggibile');
+  const resCustom = customCatalogFor({ providerId: 'test-node-custom' }, 'm-custom', declaredModelsFor(extraModelsFrom(customDefs), 'codex-vl.custom'), h);
+  const customLevels = JSON.parse(fs.readFileSync(resCustom.catalogPath, 'utf8')).models[0].supported_reasoning_levels;
+  assert.deepEqual(customLevels, [
+    { effort: 'custom-level', description: 'Custom reasoning level' },
+    { effort: 'constructor', description: 'Custom reasoning level' },
+  ]);
+
+  // Difesa in profondita': anche "__proto__" (rifiutato dal parser per `_`, ma possibile su chiamata diretta)
+  // serializza una stringa non vuota senza eredita' da Object.prototype.
+  assert.equal(base({ id: 'bad-proto', engine: 'e', effortLevels: ['__proto__'] }), null);
+  const resRaw = customCatalogFor({ providerId: 'test-node-raw' }, 'raw', [{ id: 'raw', effortLevels: ['constructor', '__proto__'] }], h);
+  const rawLevels = JSON.parse(fs.readFileSync(resRaw.catalogPath, 'utf8')).models[0].supported_reasoning_levels;
+  assert.deepEqual(rawLevels, [
+    { effort: 'constructor', description: 'Custom reasoning level' },
+    { effort: '__proto__', description: 'Custom reasoning level' },
+  ]);
+
+  // Tutti i 9 livelli noti di codex/codex-vl serializzano la loro descrizione specifica (non quella generica).
+  const noti = [...EFFORT];
+  const allDefs = parseDefinitions({
+    schemaVersion: 1, engines: [], cells: [],
+    models: [
+      { id: 'all-a', engine: 'codex-vl.custom', effortLevels: noti.slice(0, 8), defaultEffortLevel: noti[0] },
+      { id: 'all-b', engine: 'codex-vl.custom', effortLevels: noti.slice(8), defaultEffortLevel: noti[8] },
+    ],
+  });
+  assert.ok(allDefs);
+  const resAll = customCatalogFor({ providerId: 'test-node-all' }, 'all-a', declaredModelsFor(extraModelsFrom(allDefs), 'codex-vl.custom'), h);
+  const serializedAll = JSON.parse(fs.readFileSync(resAll.catalogPath, 'utf8')).models.flatMap((m) => m.supported_reasoning_levels);
+  assert.equal(serializedAll.length, noti.length);
+  for (const entry of serializedAll) {
+    assert.equal(typeof entry.description, 'string', `${entry.effort}: description presente nel JSON`);
+    assert.ok(entry.description.length > 0 && entry.description !== 'Custom reasoning level', `${entry.effort}: descrizione nota specifica`);
+  }
 });

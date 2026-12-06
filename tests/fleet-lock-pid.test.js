@@ -227,11 +227,15 @@ test('il token scritto da una presa reale porta pid, hex E nascita di questo pro
     });
     assert.ok(tokenOsservato, 'la presa è avvenuta e il token è stato letto da dentro');
     const parti = tokenOsservato.split(':');
-    assert.equal(parti.length, 3, `tre campi pid:hex:nascita, non ${parti.length}: «${tokenOsservato}»`);
+    assert.equal(parti.length, 5, `cinque campi pid:hex:nascita:bootId:contratto, non ${parti.length}: «${tokenOsservato}»`);
     assert.equal(Number(parti[0]), process.pid, 'il pid è di chi ha preso il lock');
     assert.ok(/^[0-9a-f]{16}$/.test(parti[1]), 'l\'hex della presa è al suo posto');
     assert.equal(Number(parti[2]), nascitaDi(process.pid),
       'la nascita nel token è quella VERA di questo processo');
+    assert.ok(parti[3] === '-' || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(parti[3]),
+      'il bootId è un UUID minuscolo valido o "-"');
+    assert.ok(parti[4] === 'v1-procfs' || parti[4] === 'v1-darwin',
+      `contratto di lock valido, ricevuto «${parti[4]}»`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

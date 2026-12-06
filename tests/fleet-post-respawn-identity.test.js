@@ -8,6 +8,7 @@ const path = require('node:path');
 const { atomicWrite } = require('../lib/fleet/definitions.js');
 const { createBuiltinFleet } = require('../lib/fleet/builtin.js');
 const launchTarget = require('../lib/fleet/launch-target.js');
+const processIdentity = require('../lib/fleet/process-identity.js');
 
 // Identita' del supervisore dopo il respawn: il record puo' dichiarare
 // up:true solo se il panePid reale e' stato ricatturato sul canale posseduto
@@ -110,7 +111,7 @@ process.exit(0);
   };
 }
 
-async function attempt(mode, { denyRecordUpdate = false } = {}) {
+async function attempt(mode, { denyRecordUpdate = false, fleetExtra = {} } = {}) {
   const w = world(mode);
   const revoked = [];
   const launchBroker = {
@@ -122,6 +123,7 @@ async function attempt(mode, { denyRecordUpdate = false } = {}) {
     home: w.root, fleetDefsPath: w.defsPath, tmuxBin: w.tmuxBin,
     ensureTmuxProtection: async () => {}, launchBroker, platform: 'win32', env: {},
     launchReadyMs: 0, filesRoot: path.join(w.root, 'files'),
+    ...fleetExtra,
   });
   const writeSync = fs.writeFileSync;
   let result = null;
@@ -186,5 +188,120 @@ test('captured and committed identity completes the launch naming the real super
     assert.equal(r.record.record.panePid, 2222, 'il record nomina il supervisore reale, non il placeholder');
     assert.notEqual(r.record.record.panePid, 1111);
     assert.ok(!r.calls.some((args) => args[0] === 'kill-session'), 'nessuna fermata nel caso positivo');
+  } finally { r.w.cleanup(); }
+});
+
+test('Darwin simulato: prepared/created/attested popola bootId lowercase, pidNs darwin-host, identity v1 e nascite epoch', async () => {
+  const bootUpper = 'A1B2C3D4-E5F6-4789-ABCD-0123456789AB';
+  const bootLower = bootUpper.toLowerCase();
+  const lstartPerPid = {
+    4242: 'S Mon Jan  1 00:00:00 2024\n', // 1704067200
+    1111: 'S Mon Jan  1 00:00:10 2024\n', // 1704067210
+    2222: 'S Mon Jan  1 00:00:20 2024\n', // 1704067220
+  };
+  const darwinOpts = {
+    platform: 'darwin',
+    kill0: () => {},
+    execPs: (bin, args, opts) => {
+      assert.equal(bin, '/bin/ps');
+      assert.equal(opts.env.LC_ALL, 'C');
+      assert.equal(opts.env.TZ, 'UTC');
+      const pid = Number(args[1]);
+      return { status: 0, stdout: lstartPerPid[pid] || '' };
+    },
+    execSysctl: (bin, args) => {
+      assert.equal(bin, '/usr/sbin/sysctl');
+      assert.deepEqual(args, ['-n', 'kern.bootsessionuuid']);
+      return { status: 0, stdout: `${bootUpper}\n` };
+    },
+  };
+  const darwinIdentity = {
+    identitaNodo: () => processIdentity.identitaNodo(darwinOpts),
+    bootIdNodo: () => processIdentity.bootIdNodo(darwinOpts),
+    leggiStarttimeProc: (pid) => processIdentity.leggiStarttimeProc(pid, darwinOpts),
+    leggiIdentitaProc: (pid) => processIdentity.leggiIdentitaProc(pid, darwinOpts),
+  };
+
+  const r = await attempt('ok', {
+    fleetExtra: {
+      platform: 'darwin',
+      processIdentity: darwinIdentity,
+    },
+  });
+  try {
+    assert.equal(r.error, null, `nessun errore atteso: ${r.error && r.error.message}`);
+    assert.ok(r.result && r.result.ok === true);
+    assert.equal(r.record.stato, 'presente');
+    const rec = r.record.record;
+    assert.equal(rec.phase, 'attested');
+    assert.equal(rec.qualificato, true);
+    assert.equal(rec.incerto, false);
+    assert.equal(rec.bootId, bootLower);
+    assert.equal(rec.pidNs, 'darwin-host');
+    assert.deepEqual(rec.identity, { v: 1, platform: 'darwin', unit: 'epoch-sec' });
+    assert.equal(rec.serverPid, 4242);
+    assert.equal(rec.serverStarttime, 1704067200);
+    assert.equal(rec.holdPid, 1111);
+    assert.equal(rec.holdStarttime, 1704067210);
+    assert.equal(rec.panePid, 2222);
+    assert.equal(rec.paneStarttime, 1704067220);
+  } finally { r.w.cleanup(); }
+});
+
+test('runtime launch-target: lettura nascita fallita scrive null e nessuna prova', async () => {
+  const bootLower = '22222222-3333-4444-8555-666666666666';
+  const r = await attempt('ok', {
+    fleetExtra: {
+      platform: 'darwin',
+      processIdentity: {
+        identitaNodo: () => ({ bootId: bootLower, pidNamespaceInode: 'darwin-host' }),
+        bootIdNodo: () => bootLower,
+        leggiStarttimeProc: () => null,
+      },
+    },
+  });
+  try {
+    assert.equal(r.error, null);
+    assert.ok(r.result && r.result.ok === true);
+    assert.equal(r.record.stato, 'presente');
+    const rec = r.record.record;
+    assert.equal(rec.phase, 'attested');
+    assert.equal(rec.qualificato, true);
+    assert.equal(rec.serverStarttime, null);
+    assert.equal(rec.holdStarttime, null);
+    assert.equal(rec.panePid, 2222);
+    assert.equal(rec.paneStarttime, null, 'nascita illeggibile resta null (nessuna prova)');
+    const raw = JSON.parse(fs.readFileSync(path.join(r.w.root, 'files', launchTarget.DIR, 'work-ident.json'), 'utf8'));
+    assert.equal('paneStarttime' in raw, false, 'paneStarttime assente su disco se illeggibile');
+  } finally { r.w.cleanup(); }
+});
+
+test('runtime launch-target: record Linux golden invariato salvo il blocco additivo identity v1', async () => {
+  const bootLinux = '33333333-4444-4555-8666-777777777777';
+  const pidNsLinux = '4026531836';
+  const nascite = { 4242: 5001, 1111: 5002, 2222: 5003 };
+  const r = await attempt('ok', {
+    fleetExtra: {
+      platform: 'linux',
+      identitaNodoKernel: () => ({ bootId: bootLinux, pidNamespaceInode: pidNsLinux }),
+      leggiStarttimeProc: (pid) => nascite[pid] ?? null,
+    },
+  });
+  try {
+    assert.equal(r.error, null);
+    assert.ok(r.result && r.result.ok === true);
+    const raw = JSON.parse(fs.readFileSync(path.join(r.w.root, 'files', launchTarget.DIR, 'work-ident.json'), 'utf8'));
+    assert.deepEqual(raw.identity, { v: 1, platform: 'linux', unit: 'ticks' });
+    assert.equal(raw.version, 2);
+    assert.equal(raw.phase, 'attested');
+    assert.equal(raw.bootId, bootLinux);
+    assert.equal(raw.pidNs, pidNsLinux);
+    assert.equal(raw.serverPid, 4242);
+    assert.equal(raw.serverStarttime, 5001);
+    assert.equal(raw.holdPid, 1111);
+    assert.equal(raw.holdStarttime, 5002);
+    assert.equal(raw.panePid, 2222);
+    assert.equal(raw.paneStarttime, 5003);
+    assert.equal(raw.incerto, false);
   } finally { r.w.cleanup(); }
 });

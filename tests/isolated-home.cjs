@@ -56,3 +56,22 @@ process.env.TMPDIR = tmpDir;
 process.env.TMUX_TMPDIR = tmuxRoot;
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
+
+// The refusal to launch a cell whose control socket fits under no name
+// (VL_SOCKET_PATH_TOO_LONG) is unconditional in the daemon: neither the
+// environment nor the configuration lifts it. The homes this harness gives
+// the tests lie deeper than any name fits and no real socket is ever opened
+// under them, so the exception is handed in HERE, by the harness, with a
+// program call in the test process. This file is not published: package.json
+// lists what ships, and tests/ is not in it.
+// A test may copy this harness into a tree of its own that keeps no
+// lib/fleet (tests/run-isolated-anomaly-keeps-root.test.js copies only
+// lib/cli). There the daemon is never loaded and there is nothing to hand
+// the exception to. The file's absence is the one case tolerated, and it is
+// decided by looking for the file. Wherever the file is there nothing is
+// caught: a daemon that fails to load, or a hand-in that fails, takes the
+// test process down.
+const managed = path.join(__dirname, '..', 'lib', 'fleet', 'managed.js');
+if (fs.existsSync(managed)) {
+  require(managed).setVlSocketRefusalExceptionForTestsOnly(() => true);
+}

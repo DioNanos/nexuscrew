@@ -210,7 +210,7 @@ test('real effort gate: il verdetto segue la versione REALE del binario', (t) =>
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-// --- effort ammesso: binario finto 0.5.0 (strato 2 non rilasciato) -----------
+// --- effort ammesso: binario finto 0.5.0 -----------
 
 test('effort ammesso: binario finto 0.5.0 (>= VL_EFFORT_MIN) -> VL_EFFORT composta', () => {
   // VL_EFFORT support is not released yet: the real binary is 0.4.0. The

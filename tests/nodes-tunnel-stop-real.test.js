@@ -1,5 +1,5 @@
 'use strict';
-// R6 giro 2 — lo stop di un supervisore del tunnel usa le primitive VERE: il
+// Lo stop di un supervisore del tunnel usa le primitive VERE: il
 // figlio che ignora SIGTERM deve essere MORTO davvero alla fine, e la ragione
 // non deve dire «dopo SIGKILL» se il segnale non e' partito. Il caso che il mock
 // nascondeva: killPidfile rimuove il pidfile subito dopo il TERM, quindi una
@@ -154,7 +154,7 @@ test('R6/R6b: se la nascita attestata non e\' piu\' quella viva, nessun SIGKILL 
   assert.equal(fs.existsSync(p.pidPath), true, 'senza prova il pidfile resta');
 });
 
-// C1 giro 3 — la pulizia del pidfile confronta l'IDENTITA' COMPLETA della stessa
+// La pulizia del pidfile confronta l'IDENTITA' COMPLETA della stessa
 // esecuzione (pid, nascita, runId, uid), non il solo numero: un documento
 // sostitutivo che riporta lo stesso pid resta intatto. La sostituzione e'
 // atomica (tmp + rename) e avviene al confine del cleanup, dopo che la prova di

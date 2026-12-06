@@ -6,7 +6,8 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { sanitizeSpawnError, main } = require('../lib/fleet/cell-exec.js');
+const { sanitizeSpawnError, main, creaOsservaSupervisore } = require('../lib/fleet/cell-exec.js');
+const gruppoStop = require('../lib/fleet/group-stop.js');
 const { scriviStato, scriviGenerazione, leggiAttivita, AVVIO } = require('../lib/files/activity.js');
 
 // Fake child_process spawn result: an EventEmitter that understands the
@@ -328,3 +329,63 @@ test("cell-exec: se la scrittura fallisce, log + il client parte lo stesso (stat
 // Il caso «nessun canale di attivita' nel payload» e' gia' coperto sopra
 // (`main: senza canale di attivita' nel payload non si scrive nulla`): non lo
 // duplico qui.
+
+// --- supervisor census of its own group on Darwin (no /proc) -----------------
+
+async function faseStopSupervisore({ platform, leggiProcessi, deadlineMs = 200 }) {
+  let clock = 0;
+  const frames = [];
+  const signals = [];
+  const osserva = creaOsservaSupervisore({
+    noti: () => [],
+    monoNow: () => clock,
+    platform,
+    leggiProcessi,
+  });
+  const esito = await gruppoStop.eseguiFaseStop({
+    frame: { requestId: '0123456789abcdef', epoch: 1, payload: { deadlineMs } },
+    launchId: '1111111111111111',
+    tokenHash: 'a'.repeat(64),
+    monoNow: () => clock,
+    sleep: async (ms) => { clock += ms; },
+    invia: (frame) => { frames.push(frame); return true; },
+    svuota: async () => true,
+    killGruppo: (signal) => { signals.push(signal); },
+    fermaFiglioNoto: async () => ({ uscito: true }),
+    osserva,
+  });
+  return { esito, ops: frames.map((f) => f.op), signals };
+}
+
+test('supervisor stop on Darwin: child exited and group empty reads ps, ready-to-exit without SIGKILL', async () => {
+  // Only the supervisor itself is in the table. /proc is not consulted.
+  let letture = 0;
+  const { esito, ops, signals } = await faseStopSupervisore({
+    platform: 'darwin',
+    leggiProcessi: () => { letture += 1; return new Map([[process.pid, { pgrp: 9001, stato: 'S' }]]); },
+  });
+  assert.ok(letture >= 1, 'the census reads the ps table');
+  assert.deepEqual(ops, ['stop-ack', 'ready-to-exit']);
+  assert.ok(!signals.includes('SIGKILL'), `signals: ${signals.join(',')}`);
+  assert.equal(esito.conti.qualita, 'noti');
+});
+
+test('supervisor stop on Darwin: unreadable ps stays unknown and escalates', async () => {
+  const { esito, ops } = await faseStopSupervisore({ platform: 'darwin', leggiProcessi: () => null });
+  assert.equal(esito.conti.qualita, 'ignoti');
+  assert.ok(ops.includes('escalate-commit'));
+  assert.ok(!ops.includes('ready-to-exit'));
+});
+
+test('supervisor census: Linux and Android never read the ps table', async () => {
+  for (const platform of ['linux', 'android']) {
+    const osserva = creaOsservaSupervisore({
+      noti: () => [],
+      monoNow: () => 0,
+      platform,
+      leggiProcessi: () => { throw new Error('ps must not be read off Darwin'); },
+    });
+    const foto = await osserva(1000);
+    assert.ok(foto && typeof foto.qualita === 'string', platform);
+  }
+});

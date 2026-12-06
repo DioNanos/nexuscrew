@@ -178,7 +178,7 @@ test('difese del percorso per-cella: id traversal e symlink -> RIFIUTO dichiarat
   const home = homeWithVl();
   try {
     // '..' passa CELL_ID_RE ma come directory e' traversal: con le directory
-    // identita' per-cella (contratto 2026-10-21) la cella si RIFIUTA —
+    // identita' per-cella la cella si RIFIUTA —
     // degradare a una directory condivisa e' esattamente l'incidente che il
     // contratto chiude, non un'opzione.
     const rDot = vlResolve(home, { id: '..', prompt: 'p' }, { vlVersionProbe: PROBE_031 });

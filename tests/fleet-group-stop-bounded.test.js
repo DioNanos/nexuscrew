@@ -15,6 +15,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const gruppo = require('../lib/fleet/group-stop.js');
 
 const PGRP_BERSAGLIO = 515151;
@@ -326,4 +327,36 @@ test('voce 13: conti e verdetto — killed-zombie-held e\' un gruppo pulito, con
   // Un eseguibile residuo resta un rifiuto, con o senza zombie accanto.
   const residuo = { inGruppo: 1, fuoriGruppo: 0, qualita: 'noti', zombie: 1 };
   assert.equal(gruppo.classificaEsito({ ready: { conti: residuo }, uscito: true, dopo: residuo }).outcome, 'stop-incomplete');
+});
+
+// --- procfs assente: ENOENT non fa nascere un morto ------------------------
+
+test('gruppo: root inesistente ed ENOENT -> indeterminata, pgrp null', () => {
+  const root = path.join(os.tmpdir(), 'nc-group-proc-assente');
+  const stato = gruppo.leggiIdentitaDa(root, process.pid);
+  assert.deepEqual(stato, { esito: 'indeterminata', pgrp: null, nascita: null });
+});
+
+test('gruppo: scansione con root inesistente degrada a ignoti', async () => {
+  const root = path.join(os.tmpdir(), 'nc-group-proc-assente');
+  const foto = await gruppo.osservaProduzioneLimitata({
+    noti: [{ pid: 4194000 }],
+    pgrpTarget: PGRP_BERSAGLIO,
+    procRoot: root,
+    limite: BUDGET,
+    monoNow: () => 0,
+    leggiStat: () => Promise.reject(errore('ENOENT')),
+    leggiDir: () => ['4194000'],
+  });
+  assert.equal(foto.qualita, 'ignoti');
+});
+
+test('gruppo: un pid uscito su /proc Linux resta assente', async () => {
+  const figlio = spawn(process.execPath, ['-e', 'process.exit(0);'], { stdio: 'ignore' });
+  const pid = figlio.pid;
+  await new Promise((risolvi) => figlio.on('exit', risolvi));
+  const stato = gruppo.leggiIdentitaDa('/proc', pid);
+  assert.equal(stato.esito, 'assente');
+  assert.equal(stato.pgrp, 0);
+  assert.equal(gruppo.leggiPgrp(pid), 0);
 });

@@ -29,22 +29,28 @@ test('runtime-lifecycle: exports the focused lifecycle contract', () => {
 });
 
 test('managedRuntimeState: linux active/inactive via injected execImpl', () => {
+  const home = '/home/tester';
   const active = managedRuntimeState({
     platform: 'linux',
+    home,
+    accountHome: home,
     execImpl: () => 'active\n',
   });
   assert.deepEqual(active, { supported: true, running: true, service: 'active' });
 
   const throwing = managedRuntimeState({
     platform: 'linux',
+    home,
+    accountHome: home,
     execImpl: () => { throw new Error('not-loaded'); },
   });
   assert.deepEqual(throwing, { supported: true, running: false, service: 'inactive' });
 });
 
 test('managedRuntimeState: mac print success/failure, unsupported -> portable-only', () => {
+  const home = '/Users/tester';
   const up = managedRuntimeState({
-    platform: 'mac', uid: 501,
+    platform: 'mac', uid: 501, home, accountHome: home,
     execImpl: (_cmd, args) => { if (args[0] === 'print') return ''; throw new Error('x'); },
   });
   assert.equal(up.supported, true);
@@ -52,7 +58,7 @@ test('managedRuntimeState: mac print success/failure, unsupported -> portable-on
   assert.equal(up.service, 'gui/501/com.mmmbuto.nexuscrew');
 
   const down = managedRuntimeState({
-    platform: 'mac', uid: 501,
+    platform: 'mac', uid: 501, home, accountHome: home,
     execImpl: () => { throw new Error('no service'); },
   });
   assert.equal(down.running, false);

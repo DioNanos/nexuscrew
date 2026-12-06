@@ -433,7 +433,13 @@ test('server ordered shutdown distinguishes UPDATE_HANDOFF from UPDATE_IN_PROGRE
   const diagRecs = created.diagnostics.logs({}).records;
   const serialized = JSON.stringify({ out, warnings, diagRecs });
   assert.ok(!serialized.includes(spawnedToken), 'lock token must never leak');
-  assert.ok(!serialized.includes(String(runnerChild.pid)), 'runner pid must never leak');
+  // The pid must not appear as a number of its own: a bare substring test
+  // fails on any timestamp or duration that happens to contain those digits.
+  assert.doesNotMatch(
+    serialized,
+    new RegExp(`(?<!\\d)${runnerChild.pid}(?!\\d)`),
+    'runner pid must never leak',
+  );
   assert.ok(!serialized.includes(dir), 'filesystem path must never leak');
 });
 
@@ -821,6 +827,7 @@ test('isolated runner restarts cleanly across portable/Termux, managed Linux, an
           restart: ({ platform: p, home: h, log }) => commands.restart({
             platform: p,
             home: h,
+            accountHome: h,
             log,
             execImpl: execStub,
             uid: 1000,
@@ -1196,6 +1203,7 @@ test('real daemon restart across portable and managed Linux/macOS executes real 
           restart: ({ platform: p, home: h, log }) => commands.restart({
             platform: p,
             home: h,
+            accountHome: h,
             log,
             execImpl: execStub,
             uid: 1000,

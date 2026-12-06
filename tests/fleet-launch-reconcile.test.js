@@ -15,8 +15,10 @@ const radici = require('../lib/fleet/vl-roots.js');
 const { leggiStarttimeProc, leggiIdentitaProc } = require('../lib/fleet/definitions.js');
 const { sharedTmuxSocketPath } = require('../lib/runtime/env.js');
 const W = require('./helpers/launch-world.js');
-const { valutaLancio, BLOCCHI } = require('../lib/fleet/launch-reconcile.js');
+const { valutaLancio, proveBoot, BLOCCHI } = require('../lib/fleet/launch-reconcile.js');
 const { esitoAssenzaSessione } = require('../lib/fleet/runtime.js');
+const processIdentity = require('../lib/fleet/process-identity.js');
+const vlHostStop = require('../lib/fleet/vl-host-stop.js');
 
 const { OWNER_INSTANCE_ID } = W;
 const { vlCellBaseDir } = require('../lib/fleet/managed.js');
@@ -27,6 +29,14 @@ const NS = '4026531836';
 
 function nodoOra(over = {}) {
   return () => ({ bootId: BOOT_ORA, pidNamespaceInode: NS, ...over });
+}
+
+// The real inode of the pid namespace of this process. The child of
+// mondoVlCrashato is spawned from here and writes its own into the record,
+// and a valid proof of boot wants it equal to the one the runtime claims.
+// Where /proc is missing (darwin, Android) the constant stays, as before.
+function inodeNsReale() {
+  try { return fs.readlinkSync('/proc/self/ns/pid').replace(/^pid:\[(.*)\]$/, '$1'); } catch (_) { return NS; }
 }
 
 function figlioVivo(t) {
@@ -750,6 +760,10 @@ test('deadline attraversata da una risposta positiva: non vale, il record resta'
 
 const { spawnSync } = require('node:child_process');
 const FIGLIO = path.join(__dirname, 'helpers', 'launch-crash-child.cjs');
+// Il figlio fa da demone sul mondo, ma non e' un worker della suite: il
+// precarico con cui l'harness consegna l'eccezione al rifiuto del socket gli
+// arriva solo se lo si passa qui, con --require.
+const PRECARICO_FIGLIO = path.join(__dirname, 'helpers', 'launch-crash-preload.cjs');
 const { spawnaHostFinto } = require('./helpers/vl-attestato.js');
 
 function figlioDown(d, crash) {
@@ -912,7 +926,9 @@ test('single writer: lo shutdown rilascia il lock', async (t) => {
 function mondoVlCrashato(t) {
   const d = W.scriviMondo({ famiglia: 'vl' });
   t.after(() => W.pulisci(d));
-  const r = spawnSync(process.execPath, [FIGLIO, JSON.stringify({ descr: d, crash: { dove: 'issue' } })], { encoding: 'utf8', timeout: 60000 });
+  const r = spawnSync(process.execPath,
+    ['--require', PRECARICO_FIGLIO, FIGLIO, JSON.stringify({ descr: d, crash: { dove: 'issue' } })],
+    { encoding: 'utf8', timeout: 60000 });
   assert.equal(r.signal, 'SIGKILL', `${r.stdout} ${r.stderr}`);
   assert.equal(launchTarget.leggi(d.filesRoot, d.sessione).record.phase, 'prepared');
   assert.equal(W.lease(d).length, 1);
@@ -1177,7 +1193,7 @@ for (const fase of ['creating', 'created']) {
       guasto(d);
       const recordPrima = fs.readFileSync(W.fileRecord(d));
       const claimPrima = fs.readFileSync(W.lease(d)[0]);
-      const { runtime } = W.apriRuntime(d, conoscenza(d));
+      const { runtime } = W.apriRuntime(d, conoscenza(d, { identitaNodoKernel: nodoOra({ pidNamespaceInode: inodeNsReale() }) }));
       t.after(() => { try { runtime.shutdown(); } catch (_) {} });
       const r = await runtime.reconcile(d.cella, LID_REALE(d));
       assert.equal(r.outcome, 'blocked', `${fase} senza prova host NON si chiude: ${JSON.stringify(r)}`);
@@ -1199,7 +1215,7 @@ for (const fase of ['creating', 'created']) {
     fs.writeFileSync(path.join(d.root, 'hostpid'), String(host.pid));
     const recordPrima = fs.readFileSync(W.fileRecord(d));
     const claimPrima = fs.readFileSync(W.lease(d)[0]);
-    const { runtime } = W.apriRuntime(d, conoscenza(d));
+    const { runtime } = W.apriRuntime(d, conoscenza(d, { identitaNodoKernel: nodoOra({ pidNamespaceInode: inodeNsReale() }) }));
     t.after(() => { try { runtime.shutdown(); } catch (_) {} });
     const r = await runtime.reconcile(d.cella, LID_REALE(d));
     assert.equal(r.outcome, 'blocked', `un host osservato vivo blocca la chiusura: ${JSON.stringify(r)}`);
@@ -1393,20 +1409,23 @@ test('R3/R2-B: ternary vl, il record cambia durante lo stop dell\'host => la cla
     serverPid: srv.pid, panePid: f.pid, paneStarttime: nascita, family: 'vl',
   }), true);
   let toccato = false;
-  const orig = fs.readFileSync;
-  fs.readFileSync = function (...a) {
-    if (!toccato && String(a[0]).endsWith('host-context.json')) {
+  // The host phase reads the context through the module, by descriptor: a hook
+  // on fs.readFileSync by path would not see that read, and the record would
+  // be changed only later, past the guard this test is written for.
+  const leggiContestoConFoto = vlHostStop.leggiContestoConFoto;
+  vlHostStop.leggiContestoConFoto = function (...a) {
+    if (!toccato) {
       toccato = true;
-      const dato = JSON.parse(orig.call(fs, W.fileRecord(d), 'utf8'));
+      const dato = JSON.parse(fs.readFileSync(W.fileRecord(d), 'utf8'));
       fs.writeFileSync(W.fileRecord(d), `${JSON.stringify(dato)}\n\n`);
     }
-    return orig.apply(this, a);
+    return leggiContestoConFoto.apply(this, a);
   };
-  t.after(() => { fs.readFileSync = orig; });
+  t.after(() => { vlHostStop.leggiContestoConFoto = leggiContestoConFoto; });
   const { runtime } = W.apriRuntime(d, {});
   t.after(() => { try { runtime.shutdown(); } catch (_) {} });
   await assert.rejects(() => runtime.down(d.cella), BLOCCO);
-  fs.readFileSync = orig;
+  vlHostStop.leggiContestoConFoto = leggiContestoConFoto;
   assert.equal(toccato, true, 'il record e\' stato modificato durante la fase host');
   assert.equal(W.lease(d).length, 1, 'la claim NON si rilascia: la fotografia non vale piu\'');
   assert.equal(launchTarget.leggi(d.filesRoot, d.sessione).stato, 'presente');
@@ -1655,4 +1674,258 @@ test('R1 riduzione: record materializzato senza serverPid — un ID originale su
   assert.ok(!esito.blocchi.includes(BLOCCHI.SESSION_PRESENT), 'un id su un listener non correlato non è un duplicato provato');
   assert.equal(esito.proofs.sessionIdOriginale, 'session', 'l\'evidenza dice quale oggetto è stato visto');
   assert.equal(esito.riconciliabile, false);
+});
+
+// ---------------------------------------------------------------------------
+// Prova di boot v1 (Darwin + Linux), cablaggio identitaNodo in runtime.js e
+// isolamento anti-falso-morto di vl-host-stop.osservatoreKernel
+// ---------------------------------------------------------------------------
+
+const DARWIN_ID = { v: 1, platform: 'darwin', unit: 'epoch-sec' };
+const LINUX_ID = { v: 1, platform: 'linux', unit: 'ticks' };
+const BOOT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const BOOT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+test('proveBoot: Darwin identity v1 (boot vecchio vs nuovo, stesso owner, darwin-host) -> dead-by-boot; ogni deviazione -> false', async () => {
+  const ctxBase = (over = {}) => ({
+    platform: 'darwin',
+    identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: 'darwin-host' }),
+    ownerNodo: () => OWNER_INSTANCE_ID,
+    ...over,
+  });
+  const recBase = (over = {}) => ({
+    version: 2,
+    phase: 'creating',
+    qualificato: true,
+    launchId: LID,
+    family: 'other',
+    session: 'cell-a',
+    ownerInstanceId: OWNER_INSTANCE_ID,
+    tmuxSocket: '/tmp/nc-sock',
+    bootId: BOOT_A,
+    pidNs: 'darwin-host',
+    identity: DARWIN_ID,
+    ...over,
+  });
+
+  // Positivo Darwin: tutti i requisiti soddisfatti -> proveBoot true e valutaLancio dead-by-boot
+  assert.equal(proveBoot(ctxBase(), recBase()), true);
+  const tmux = tmuxTuttoAssente();
+  const esitoDarwin = await valutaLancio(ctxValutatore(tmux, {
+    platform: 'darwin',
+    identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: 'darwin-host' }),
+    ownerNodo: () => OWNER_INSTANCE_ID,
+  }), { stato: 'presente', record: recBase({ tmuxSocket: '/tmp/nc-reconcile-boot.sock' }) });
+  assert.equal(esitoDarwin.classificazione, 'proven-dead');
+  assert.equal(esitoDarwin.prova, 'boot');
+  assert.equal(esitoDarwin.proofs.supervisor, 'dead-by-boot');
+  assert.equal(esitoDarwin.riconciliabile, true);
+
+  // Negativi su bootId: null, invalido, maiuscolo, uguale
+  assert.equal(proveBoot(ctxBase({ identitaNodo: () => null }), recBase()), false);
+  assert.equal(proveBoot(ctxBase({ identitaNodo: () => ({ bootId: null, pidNamespaceInode: 'darwin-host' }) }), recBase()), false);
+  assert.equal(proveBoot(ctxBase({ identitaNodo: () => ({ bootId: BOOT_B.toUpperCase(), pidNamespaceInode: 'darwin-host' }) }), recBase()), false);
+  assert.equal(proveBoot(ctxBase({ identitaNodo: () => ({ bootId: BOOT_A, pidNamespaceInode: 'darwin-host' }) }), recBase()), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ bootId: null })), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ bootId: BOOT_A.toUpperCase() })), false);
+
+  // Negativi su owner e pidNs
+  assert.equal(proveBoot(ctxBase({ ownerNodo: () => 'ff'.repeat(16) }), recBase()), false);
+  assert.equal(proveBoot(ctxBase({ ownerNodo: () => null }), recBase()), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ ownerInstanceId: null })), false);
+  assert.equal(proveBoot(ctxBase({ identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: NS }) }), recBase()), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ pidNs: NS })), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ pidNs: null })), false);
+
+  // Negativi su contratto/identity: cross-platform, versione sconosciuta, darwin-host senza identity
+  assert.equal(proveBoot(ctxBase({ platform: 'linux' }), recBase()), false, 'record darwin su host linux -> false');
+  assert.equal(proveBoot(ctxBase({ platform: 'darwin' }), recBase({ identity: LINUX_ID, pidNs: 'darwin-host' })), false, 'record linux su host darwin -> false');
+  assert.equal(proveBoot(ctxBase(), recBase({ identity: { v: 2, platform: 'darwin', unit: 'epoch-sec' } })), false, 'identity v2 -> false');
+  assert.equal(proveBoot(ctxBase(), recBase({ identity: null })), false, 'darwin-host senza identity -> false');
+  assert.equal(proveBoot(ctxBase({ platform: 'linux', identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: 'darwin-host' }) }), recBase({ identity: null })), false, 'darwin-host senza identity su linux -> false');
+
+  // Invarianza Linux: UUID procfs + inode numerico (sia con identity linux sia legacy senza identity)
+  const ctxLinux = ctxBase({ platform: 'linux', identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: NS }) });
+  assert.equal(proveBoot(ctxLinux, recBase({ identity: LINUX_ID, pidNs: NS })), true);
+  assert.equal(proveBoot(ctxLinux, recBase({ identity: null, pidNs: NS })), true);
+  assert.equal(proveBoot(ctxLinux, recBase({ identity: LINUX_ID, pidNs: '9999999' })), false);
+});
+
+// Su Android l'app non legge /proc/<pid>/ns/pid: il nodo e il record portano il
+// marcatore android-no-pidns al posto dell'inode. La prova vale solo la', e solo
+// con un'identity che dice android.
+const ANDROID_ID = { v: 1, platform: 'android', unit: 'ticks' };
+const MARCATORE = 'android-no-pidns';
+
+test('proveBoot: Android identity v1 (boot vecchio vs nuovo, stesso owner, marcatore android-no-pidns) -> true; su linux, darwin o con inode e marcatore scambiati -> false', () => {
+  const ctxBase = (over = {}) => ({
+    platform: 'android',
+    identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: MARCATORE }),
+    ownerNodo: () => OWNER_INSTANCE_ID,
+    ...over,
+  });
+  const recBase = (over = {}) => ({
+    version: 2,
+    phase: 'creating',
+    qualificato: true,
+    launchId: LID,
+    family: 'other',
+    session: 'cell-a',
+    ownerInstanceId: OWNER_INSTANCE_ID,
+    tmuxSocket: '/tmp/nc-sock',
+    bootId: BOOT_A,
+    pidNs: MARCATORE,
+    identity: ANDROID_ID,
+    ...over,
+  });
+
+  // Positivo Android: boot diverso, stesso owner, stesso marcatore
+  assert.equal(proveBoot(ctxBase(), recBase()), true);
+
+  // Il marcatore scambiato con l'inode, da una parte o dall'altra
+  assert.equal(proveBoot(ctxBase({ identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: NS }) }), recBase()), false,
+    'il nodo mostra l\'inode, il record il marcatore');
+  assert.equal(proveBoot(ctxBase(), recBase({ pidNs: NS })), false, 'il record mostra l\'inode, il nodo il marcatore');
+  assert.equal(proveBoot(ctxBase(), recBase({ pidNs: 'darwin-host' })), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ pidNs: null })), false);
+
+  // Il marcatore con un'identity che non dice android, o senza identity
+  assert.equal(proveBoot(ctxBase(), recBase({ identity: LINUX_ID })), false, 'marcatore con identity linux su android');
+  assert.equal(proveBoot(ctxBase(), recBase({ identity: DARWIN_ID })), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ identity: null })), false, 'marcatore senza identity: il legacy resta solo inode');
+  assert.equal(proveBoot(ctxBase(), recBase({ identity: { v: 2, platform: 'android', unit: 'ticks' } })), false, 'identity v2 -> false');
+  assert.equal(proveBoot(ctxBase({ platform: 'linux' }), recBase()), false, 'record android su host linux -> false');
+  assert.equal(proveBoot(ctxBase({ platform: 'darwin' }), recBase()), false, 'record android su host darwin -> false');
+
+  // Lo stesso record letto da linux o da macOS non e' una prova, nemmeno dove il
+  // nodo dica il marcatore: li' il marcatore non e' un namespace.
+  for (const piattaforma of ['linux', 'darwin']) {
+    const ctx = ctxBase({ platform: piattaforma });
+    assert.equal(proveBoot(ctx, recBase()), false, `${piattaforma}: record android`);
+    assert.equal(proveBoot(ctx, recBase({ identity: piattaforma === 'linux' ? LINUX_ID : DARWIN_ID })), false,
+      `${piattaforma}: marcatore con identity ${piattaforma}`);
+    assert.equal(proveBoot(ctx, recBase({ identity: null })), false, `${piattaforma}: marcatore senza identity`);
+  }
+
+  // Un telefono che mostra il file: l'inode resta la prova, con identity android o legacy
+  const ctxInode = ctxBase({ identitaNodo: () => ({ bootId: BOOT_B, pidNamespaceInode: NS }) });
+  assert.equal(proveBoot(ctxInode, recBase({ identity: ANDROID_ID, pidNs: NS })), true);
+  assert.equal(proveBoot(ctxInode, recBase({ identity: null, pidNs: NS })), true);
+
+  // Negativi di boot e owner, come sempre
+  assert.equal(proveBoot(ctxBase({ identitaNodo: () => null }), recBase()), false);
+  assert.equal(proveBoot(ctxBase(), recBase({ bootId: BOOT_B })), false);
+  assert.equal(proveBoot(ctxBase({ ownerNodo: () => null }), recBase()), false);
+});
+
+test('runtime Darwin simulato: identitaNodo da processIdentity abilita proveBoot e attestazione operatore', async (t) => {
+  const d = W.scriviMondo({ famiglia: 'other' });
+  t.after(() => W.pulisci(d));
+  let sysctlCalls = 0;
+  const darwinOpts = {
+    platform: 'darwin',
+    kill0: () => {},
+    execPs: () => ({ status: 0, stdout: 'S Mon Jan  1 00:00:00 2024\n' }),
+    execSysctl: (bin, args) => {
+      sysctlCalls += 1;
+      assert.equal(bin, '/usr/sbin/sysctl');
+      assert.deepEqual(args, ['-n', 'kern.bootsessionuuid']);
+      return { status: 0, stdout: `${BOOT_B.toUpperCase()}\n` };
+    },
+  };
+  const darwinIdentity = {
+    identitaNodo: () => processIdentity.identitaNodo(darwinOpts),
+    bootIdNodo: () => processIdentity.bootIdNodo(darwinOpts),
+    leggiIdentitaProc: (pid) => processIdentity.leggiIdentitaProc(pid, darwinOpts),
+    leggiStarttimeProc: (pid) => processIdentity.leggiStarttimeProc(pid, darwinOpts),
+  };
+
+  // 1) Record creating Darwin scritto sul boot precedente (BOOT_A): dopo reboot (BOOT_B)
+  // il runtime legge processIdentity.identitaNodo() (senza identitaNodoKernel iniettato) e riconcilia via proveBoot.
+  const okPrep = launchTarget.registraPrepared(d.filesRoot, d.sessione, {
+    launchId: LID,
+    family: 'other',
+    cellId: d.cella,
+    ownerInstanceId: OWNER_INSTANCE_ID,
+    tmuxSocket: sharedTmuxSocketPath(),
+    bootId: BOOT_A,
+    pidNs: 'darwin-host',
+    identity: DARWIN_ID,
+    daemonInc: 'inc-darwin',
+    res: null,
+  });
+  assert.deepEqual(okPrep, { ok: true });
+  assert.deepEqual(launchTarget.avanza(d.filesRoot, d.sessione, { launchId: LID, da: 'prepared', a: 'creating' }), { ok: true });
+
+  const { runtime } = W.apriRuntime(d, {
+    owner: true,
+    cfg: {
+      platform: 'darwin',
+      processIdentity: darwinIdentity,
+      reconcileLegacyAttest: true,
+    },
+  });
+  t.after(() => { try { runtime.shutdown(); } catch (_) {} });
+
+  const diag = await runtime.launchState(d.cella);
+  assert.equal(diag.classification, 'proven-dead', JSON.stringify(diag));
+  assert.equal(diag.reconcilable, true, JSON.stringify(diag));
+  assert.equal(diag.proofs.supervisor, 'dead-by-boot', JSON.stringify(diag));
+  assert.ok(sysctlCalls >= 1, 'identitaNodo del runtime deve passare da processIdentity su Darwin');
+
+  const esito = await runtime.reconcile(d.cella, LID);
+  assert.equal(esito.outcome, 'reconciled', JSON.stringify(esito));
+  assert.equal(launchTarget.leggi(d.filesRoot, d.sessione).stato, 'assente');
+
+  // 2) Attestazione operatore (anteprima + conferma su record v1 incompleto):
+  // legge bootId e pidNs ('darwin-host') da identitaNodoOra() su Darwin.
+  const lidLegacy = 'cd'.repeat(8);
+  assert.equal(launchTarget.registraIntent(d.filesRoot, d.sessione, {
+    launchId: lidLegacy,
+    tmuxSocket: sharedTmuxSocketPath(),
+    family: 'other',
+  }), true);
+  const anteprima = await runtime.reconcile(d.cella, lidLegacy, { azione: 'anteprima' });
+  assert.equal(anteprima.outcome, 'anteprima', JSON.stringify(anteprima));
+  assert.equal(anteprima.classification, 'legacy-unprovable', JSON.stringify(anteprima));
+  assert.equal(anteprima.bootId, BOOT_B, 'anteprima attestazione usa bootId da processIdentity.identitaNodo');
+  assert.equal(anteprima.pidNs, 'darwin-host', 'anteprima attestazione usa pidNs darwin-host');
+
+  const conferma = await runtime.reconcile(d.cella, lidLegacy, {
+    azione: 'archivia-legacy',
+    conferma: {
+      recordSha256: anteprima.recordSha256,
+      bootId: BOOT_B,
+      ownerInstanceId: OWNER_INSTANCE_ID,
+      hostAssente: false,
+      motivo: 'test attestazione darwin',
+    },
+  });
+  assert.equal(conferma.outcome, 'reconciled', JSON.stringify(conferma));
+  assert.equal(launchTarget.leggi(d.filesRoot, d.sessione).stato, 'assente');
+});
+
+test('anti-falso-morto VL: identita di nodo Darwin non arriva mai a vl-host-stop.osservatoreKernel', () => {
+  // vl-host-stop.identitaNodoKernel resta procfs-only: su Darwin torna null e non invoca sysctl.
+  let sysctlInvocato = false;
+  const nodoDarwin = vlHostStop.identitaNodoKernel({
+    platform: 'darwin',
+    execSysctl: () => { sysctlInvocato = true; return { status: 0, stdout: `${BOOT_B}\n` }; },
+  });
+  assert.equal(nodoDarwin, null, 'vl-host-stop.identitaNodoKernel deve restare null su Darwin');
+  assert.equal(sysctlInvocato, false, 'vl-host-stop non deve mai invocare sysctl');
+
+  // Simulazione host senza /proc (come macOS): osservatoreKernel vede ENOENT su /proc/<pid>/stat
+  // e /proc/sys/kernel/random/boot_id -> deve rispondere unverifiable (absent-domain-unknown),
+  // MAI 'absent' (altrimenti un peer VL vivo su macOS verrebbe dichiarato morto).
+  const enoent = (p) => { const e = new Error(`ENOENT: ${p}`); e.code = 'ENOENT'; return e; };
+  const fsSenzaProc = {
+    readFileSync(p) { throw enoent(p); },
+    statSync(p) { throw enoent(p); },
+    existsSync() { return false; },
+  };
+  const osserva = vlHostStop.osservatoreKernel(fsSenzaProc);
+  const res = osserva(42424, 'instance-vl-vivo');
+  assert.equal(res.state, 'unverifiable', `mai absent senza /proc: ${JSON.stringify(res)}`);
+  assert.equal(res.reason, 'absent-domain-unknown');
 });

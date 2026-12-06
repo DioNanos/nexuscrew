@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.80 strato 2c — compositore pubblico dello stato della consegna e
+// Compositore pubblico dello stato della consegna e
 // applicabilita' (parte pura). Nessun fs, nessun runtime.
 const { test } = require('node:test');
 const assert = require('node:assert');

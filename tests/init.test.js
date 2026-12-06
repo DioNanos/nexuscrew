@@ -41,7 +41,7 @@ test('runInit: crea config + token + NexusFiles (linux, tmux ok)', () => {
   const installTarget = path.join(home, '.config', 'systemd', 'user', 'nexuscrew.service');
   const calls = [];
   const r = runInit({
-    platform: 'linux', home, port: 41820, tmuxOk: true,
+    platform: 'linux', home, accountHome: home, port: 41820, tmuxOk: true,
     installPath: installTarget,
     execImpl: (b, a) => calls.push([b, a]),
     log: () => {},
@@ -188,7 +188,7 @@ test('runInit: URL stampato con #token', () => {
 test('runInit: activation fallita -> WARN con diagnosi (M1)', () => {
   const home = tmpHome();
   const r = runInit({
-    platform: 'linux', home, tmuxOk: true,
+    platform: 'linux', home, accountHome: home, tmuxOk: true,
     installPath: path.join(home, 'svc.service'),
     execImpl: () => { throw new Error('systemctl broken'); },
     log: () => {},

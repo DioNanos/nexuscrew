@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.83 strato S6 — il composer vuoto di Claude Code 2.1.319 mostra un
+// Il composer vuoto di Claude Code 2.1.319 mostra un
 // suggerimento in DIM (SGR 2) dopo `❯ NBSP`: il contratto del 2026-11-08
 // (qualificato su 2.1.289, senza placeholder) lo classificava `unknown` e la
 // consegna del prompt scadeva senza mai incollare. Le fixture sono i byte
@@ -68,7 +68,7 @@ test('S6 T3: DIM seguito da testo non-dim -> occupied o unknown, MAI empty', () 
   }
 });
 
-test('S6 T4: composer vuoto 2.1.289 (contratto 2026-11-08) -> empty invariato', () => {
+test('composer vuoto 2.1.289 -> empty invariato', () => {
   assert.equal(composerOccupied(COMPOSER_VUOTO_211289, 'claude', CLAUDE_CODE_COMPOSER_CONTRACT), 'empty');
 });
 

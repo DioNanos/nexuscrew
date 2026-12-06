@@ -9,7 +9,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { spawn } = require('node:child_process');
+const childProcess = require('node:child_process');
+const { spawn } = childProcess;
 const { leggiStarttimeProc, leggiIdentitaProc } = require('../lib/fleet/definitions.js');
 
 const errConCodice = (code) => { const e = new Error(code); e.code = code; return e; };
@@ -106,4 +107,49 @@ test('identita: stat malformato non e\' una prova -> indeterminata', () => {
   const daZero = leggiIdentitaProc(4242, { leggiStat: () => zeroVero });
   assert.equal(daZero.esito, 'presente');
   assert.equal(daZero.nascita, 0);
+});
+
+// --- procfs assente: ENOENT non e' morte ----------------------------------
+
+test('identita: ENOENT senza procfs -> indeterminata, mai assente', () => {
+  const id = leggiIdentitaProc(4242, {
+    leggiStat: () => { throw errConCodice('ENOENT'); },
+    esisteProc: () => false,
+  });
+  assert.deepEqual(id, { esito: 'indeterminata', nascita: null });
+});
+
+test('identita: la verifica di procfs che esplode resta indeterminata', () => {
+  const id = leggiIdentitaProc(4242, {
+    leggiStat: () => { throw errConCodice('ENOENT'); },
+    esisteProc: () => { throw new Error('boom'); },
+  });
+  assert.deepEqual(id, { esito: 'indeterminata', nascita: null });
+});
+
+test('identita: ENOENT con procfs montato resta assenza accertata', () => {
+  const id = leggiIdentitaProc(4242, {
+    leggiStat: () => { throw errConCodice('ENOENT'); },
+    esisteProc: () => true,
+  });
+  assert.deepEqual(id, { esito: 'assente', nascita: null });
+});
+
+test('identita: la lettura Linux non spawn command esterni', () => {
+  const originali = {};
+  for (const nome of ['exec', 'execFile', 'execFileSync', 'execSync', 'spawn', 'spawnSync']) {
+    originali[nome] = childProcess[nome];
+    childProcess[nome] = () => { throw new Error(`comando esterno inatteso: ${nome}`); };
+  }
+  try {
+    const vivo = leggiIdentitaProc(process.pid);
+    const morto = leggiIdentitaProc(4242, {
+      leggiStat: () => { throw errConCodice('ENOENT'); },
+      esisteProc: () => true,
+    });
+    assert.equal(vivo.esito, 'presente');
+    assert.equal(morto.esito, 'assente');
+  } finally {
+    for (const [nome, valore] of Object.entries(originali)) childProcess[nome] = valore;
+  }
 });

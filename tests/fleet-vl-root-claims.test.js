@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/vl-tmpdir-guard.cjs'); // per-process TMPDIR guard (direct node --test runs)
 // S3d — claim con fs.link e lock flock -F. Nessun segnale a processi della
 // flotta: i SIGKILL sono sul figlio creato dal test.
 
@@ -298,31 +299,52 @@ test('percorso con spazi e richiesta frammentata: un solo esito, fd tenuto', asy
   assert.equal(fs.readdirSync(radici.dirClaim(home)).some((n) => n.endsWith('.lease')), false);
 });
 
-test('budget esaurito durante la preparazione rifiuta prima dello spawn', async () => {
-  const home = casa('nc-budget-expired-');
+test('il budget parte dopo la preparazione del pin: con una sonda lenta la riserva ottiene la claim', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough, Writable } = require('node:stream');
+  const home = casa('nc-budget-prepara-');
   const root = path.join(home, 'srv');
-  let spawned = false;
-  const read = fs.readFileSync;
-  let delayed = false;
-  try {
-    fs.readFileSync = (p, ...rest) => {
-      if (typeof p === 'string' && p.endsWith('flock') && !delayed) {
-        delayed = true;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-      }
-      return read(p, ...rest);
-    };
-    const esito = await radici.riserva({
-      home, root, launchId: id(), ownerInstanceId: 'own', cellId: 'Cella', budgetMs: 10,
-      spawnImpl: () => { spawned = true; throw new Error('must not spawn'); },
+  // Un node finto con un nome suo: il memo della qualifica e' per processo e
+  // per esecutivo, così la sonda gira davvero. Aspetta piu' del budget.
+  const finto = path.join(home, 'node-finto');
+  fs.writeFileSync(finto, `#!/bin/sh\necho "v${process.versions.node}"\n`, { mode: 0o500 });
+  fs.chmodSync(finto, 0o500);
+  let sonde = 0;
+  const pinDeps = {
+    execPath: finto,
+    nodeProbe: () => {
+      sonde += 1;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80);
+      return { status: 0, stdout: `${process.versions.node}\n`, stderr: '' };
+    },
+  };
+  // Il figlio e' finto, perche' il node finto non sa eseguire l'helper: risponde
+  // con la claim appena riceve la richiesta.
+  const spawnImpl = (bin, args) => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    let corpo = '';
+    child.stdin = new Writable({
+      write(b, enc, done) { corpo += b; done(); },
+      final(done) {
+        const req = JSON.parse(corpo);
+        setImmediate(() => {
+          child.stdout.end(`${JSON.stringify({ v: 1, requestId: req.requestId, ok: true, outcome: 'claimed' })}\n`);
+          child.emit('close', 0);
+        });
+        done();
+      },
     });
-    assert.equal(esito.ok, false);
-    assert.equal(esito.outcome, 'refused');
-    assert.equal(esito.code, 'BUDGET');
-    assert.equal(spawned, false);
-  } finally {
-    fs.readFileSync = read;
-  }
+    child.kill = () => true;
+    return child;
+  };
+  const esito = await radici.riserva({
+    home, root, launchId: id(), ownerInstanceId: 'own', cellId: 'Cella', budgetMs: 40, pinDeps, spawnImpl,
+  });
+  assert.equal(sonde, 1, 'la sonda del node deve girare');
+  assert.equal(esito.outcome, 'claimed', `la riserva doveva ottenere la claim: ${esito.outcome}/${esito.code}`);
+  assert.equal(esito.ok, true);
 });
 
 test('il pin e una copia privata: la sorgente sostituita non entra nel pin', () => {

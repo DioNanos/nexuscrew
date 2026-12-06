@@ -671,7 +671,7 @@ test("npm update runner: linux — l'attivazione differita è APPLICATA qui (dae
   t.after(f.cleanup);
   const calls = [];
   const out = await runUpdate({
-    version: '0.9.8', home: f.dir, statusPath: path.join(f.dir, 'state.json'),
+    version: '0.9.8', home: f.dir, accountHome: f.dir, statusPath: path.join(f.dir, 'state.json'),
     execImpl: (b, a) => { calls.push(`${b} ${(a || []).join(' ')}`); },
     readInstalledVersion: () => '0.9.8',
     preflightImpl: async () => true,
@@ -697,7 +697,7 @@ test("npm update runner: mac runtime attivo — bootout+bootstrap di servizio e 
   t.after(f.cleanup);
   const calls = [];
   const out = await runUpdate({
-    version: '0.9.8', home: f.dir, statusPath: path.join(f.dir, 'state.json'),
+    version: '0.9.8', home: f.dir, accountHome: f.dir, statusPath: path.join(f.dir, 'state.json'),
     execImpl: (b, a) => { calls.push(`${b} ${(a || []).join(' ')}`); },
     readInstalledVersion: () => '0.9.8',
     preflightImpl: async () => true,
@@ -725,7 +725,7 @@ test("npm update runner: mac runtime SPENTO — nessun bootstrap, limite dichiar
   t.after(f.cleanup);
   const calls = [];
   const out = await runUpdate({
-    version: '0.9.8', home: f.dir, statusPath: path.join(f.dir, 'state.json'),
+    version: '0.9.8', home: f.dir, accountHome: f.dir, statusPath: path.join(f.dir, 'state.json'),
     execImpl: (b, a) => { calls.push(`${b} ${(a || []).join(' ')}`); },
     readInstalledVersion: () => '0.9.8',
     preflightImpl: async () => true,

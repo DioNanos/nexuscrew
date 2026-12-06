@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.80 strato 2b — supervisore: il pending del record del prompt si scrive
+// Supervisore: il pending del record del prompt si scrive
 // ALL'AMMISSIONE della generazione (sincrono, prima dello spawn), il terminale
 // accanto a ogni pubblicazione dell'esito volatile, la barriera in memoria
 // rifiuta le scritture fuori ordine PRIMA di toccare il disco. Nessun tmux

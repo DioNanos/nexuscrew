@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.80 strato 2c, fix R1: il campo promptDelivery/promptMcp attraversa le
+// Il campo promptDelivery/promptMcp attraversa le
 // route VERE (GET /api/fleet/status e il percorso federato /federation/route)
 // con server reali e ACL reali: la cella in scope porta la tupla, quella fuori
 // scope non lascia ne' voce ne' identificatori. Il runtime e' quello vero

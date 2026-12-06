@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/vl-tmpdir-guard.cjs'); // per-process TMPDIR guard (direct node --test runs)
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -29,6 +30,23 @@ function portableFixture(home) {
   const pidPath = path.join(home, '.nexuscrew', 'nexuscrew.pid');
   pidf.writePidfile(pidPath, child.pid, `${process.execPath} -e ${code}`);
   return { child, pidPath };
+}
+
+// Best-effort orphan cleanup for the runtime-owner restart test: if any
+// production `serve --pidfile` child survived with this fixture HOME (the
+// measured 2026-11-21 leak lived for 17 hours), stop it by its exact pid from
+// the fixture pidfile, verifying the argv before signalling. Runs from
+// t.after/finally, so it also fires when the test fails.
+function fermaServeDaPidfile(home) {
+  const pidPath = path.join(home, '.nexuscrew', 'nexuscrew.pid');
+  const letto = pidf.readPidfile(pidPath);
+  if (!letto || !Number.isInteger(letto.pid)) return;
+  try {
+    const argv = fs.readFileSync(`/proc/${letto.pid}/cmdline`, 'utf8').split('\0');
+    if (argv.some((a) => a.endsWith('nexuscrew.js')) && argv.includes('serve') && argv.includes('--pidfile')) {
+      try { process.kill(letto.pid, 'SIGKILL'); } catch (_) {}
+    }
+  } catch (_) { /* no /proc entry: already gone */ }
 }
 
 function childExit(child, timeoutMs = 3000) {
@@ -465,8 +483,8 @@ test('dispatch: status, stop and restart are public lifecycle commands', async (
   const logs = [];
   const execImpl = (_bin, args) => args.includes('is-active') ? 'active' : '';
   // `status` legge lo stato NC delle celle dal server locale: promessa.
-  assert.equal((await dispatch(['status'], { home, platform: 'linux', execImpl, log: (x) => logs.push(x) })).code, 0);
-  const lifecycle = { home, platform: 'linux', execImpl, ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }), log: (x) => logs.push(x) };
+  assert.equal((await dispatch(['status'], { home, accountHome: home, platform: 'linux', execImpl, log: (x) => logs.push(x) })).code, 0);
+  const lifecycle = { home, accountHome: home, platform: 'linux', execImpl, ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }), log: (x) => logs.push(x) };
   assert.equal(dispatch(['stop'], lifecycle).code, 0);
   // `restart` ora attende la salute del servizio, quindi restituisce una
   // promessa: il seam evita di dipendere da un runtime vivo nel test.
@@ -566,7 +584,7 @@ test('managed stop/restart protect tmux before systemd and restart closes manage
   const { home } = initHome();
   const stopEvents = [];
   const stopResult = stop({
-    home, platform: 'linux', log: () => {},
+    home, accountHome: home, platform: 'linux', log: () => {},
     execImpl: (_bin, args) => args.includes('is-active') ? 'active' : '',
     ensureTmuxSurvivalImpl: () => stopEvents.push('protect'),
     stopTunnelsImpl: () => stopEvents.push('tunnels'),
@@ -576,7 +594,7 @@ test('managed stop/restart protect tmux before systemd and restart closes manage
 
   const restartEvents = [];
   const restartResult = restart({
-    home, platform: 'linux', log: () => {},
+    home, accountHome: home, platform: 'linux', log: () => {},
     execImpl: (_bin, args) => {
       if (args.includes('is-active')) return 'active';
       if (args.includes('restart')) restartEvents.push('restart');
@@ -648,7 +666,7 @@ test('managed restart fails closed when tmux survival protection cannot be insta
   const { home } = initHome();
   const calls = [];
   const result = restart({
-    home, platform: 'linux', log: () => {}, stopTunnelsImpl: () => calls.push('tunnels'),
+    home, accountHome: home, platform: 'linux', log: () => {}, stopTunnelsImpl: () => calls.push('tunnels'),
     execImpl: (_bin, args) => {
       if (args.includes('is-active')) return 'active';
       if (args.includes('restart')) calls.push('restart');
@@ -669,7 +687,7 @@ test('managed stop/restart guard failure leaves portable owner and tunnels untou
   for (const action of [stop, restart]) {
     const mutations = [];
     const result = action({
-      home, platform: 'linux', log: () => {},
+      home, accountHome: home, platform: 'linux', log: () => {},
       execImpl: (_bin, args) => {
         if (args.includes('is-active')) return 'active';
         mutations.push(args[2] || args[0]);
@@ -809,24 +827,30 @@ test('serve --pidfile: already-running -> throw (no double start)', (t) => {
 // --- start/stop/status per-platform (mock execImpl) ---
 
 test('start linux: systemctl --user start (mock)', () => {
-  const calls = [];
-  const r = start({ platform: 'linux', execImpl: (b, a) => calls.push([b, a]), log: () => {} });
-  assert.equal(r.started, true);
-  assert.ok(calls.some((c) => c[0] === 'systemctl' && c[1].includes('start')));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-start-linux-'));
+  try {
+    const calls = [];
+    const r = start({ platform: 'linux', home, accountHome: home, execImpl: (b, a) => calls.push([b, a]), log: () => {} });
+    assert.equal(r.started, true);
+    assert.ok(calls.some((c) => c[0] === 'systemctl' && c[1].includes('start')));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('start mac: launchctl kickstart (mock)', () => {
-  const calls = [];
-  const r = start({ platform: 'mac', uid: 501, execImpl: (b, a) => calls.push([b, a]), log: () => {} });
-  assert.equal(r.started, true);
-  assert.ok(calls.some((c) => c[0] === 'launchctl' && c[1].includes('kickstart')));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-start-mac-'));
+  try {
+    const calls = [];
+    const r = start({ platform: 'mac', uid: 501, home, accountHome: home, execImpl: (b, a) => calls.push([b, a]), log: () => {} });
+    assert.equal(r.started, true);
+    assert.ok(calls.some((c) => c[0] === 'launchctl' && c[1].includes('kickstart')));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('start mac: se non caricato bootstrap domain-target, poi kickstart; errori non crashano', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-mac-start-'));
   const calls = [];
   const r = start({
-    platform: 'mac', uid: 501, home,
+    platform: 'mac', uid: 501, home, accountHome: home,
     execImpl: (b, a) => {
       calls.push([b, a]);
       if (a[0] === 'kickstart' && calls.length === 1) throw new Error('not loaded');
@@ -836,47 +860,53 @@ test('start mac: se non caricato bootstrap domain-target, poi kickstart; errori 
   assert.equal(r.started, true);
   assert.ok(calls.some(([b, a]) => b === 'launchctl' && a[0] === 'bootstrap'
     && a[1] === 'gui/501' && a[2].endsWith('com.mmmbuto.nexuscrew.plist')));
-  const failed = start({ platform: 'mac', uid: 501, home, execImpl: () => { throw new Error('launchd down'); }, log: () => {} });
+  const failed = start({ platform: 'mac', uid: 501, home, accountHome: home, execImpl: () => { throw new Error('launchd down'); }, log: () => {} });
   assert.equal(failed.started, false);
   assert.match(failed.reason, /launchd down/);
   fs.rmSync(home, { recursive: true, force: true });
 });
 
 test('stop linux: systemctl --user stop (mock)', () => {
-  const calls = []; let tunnelsStopped = 0;
-  const r = stop({
-    platform: 'linux',
-    execImpl: (b, a) => { calls.push([b, a]); return a.includes('is-active') ? 'active' : ''; },
-    ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
-    stopTunnelsImpl: () => { tunnelsStopped += 1; }, log: () => {},
-  });
-  assert.equal(r.stopped, true);
-  assert.ok(calls.some((c) => c[1].includes('stop')));
-  assert.equal(tunnelsStopped, 1);
-  const failed = stop({
-    platform: 'linux',
-    execImpl: (_b, a) => { if (a.includes('is-active')) return 'active'; throw new Error('unit missing'); },
-    ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
-    stopTunnelsImpl: () => { tunnelsStopped += 1; }, log: () => {},
-  });
-  assert.equal(failed.stopped, false);
-  assert.equal(tunnelsStopped, 2, 'i tunnel vengono fermati anche se systemd fallisce');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-stop-linux-'));
+  try {
+    const calls = []; let tunnelsStopped = 0;
+    const r = stop({
+      home, accountHome: home, platform: 'linux',
+      execImpl: (b, a) => { calls.push([b, a]); return a.includes('is-active') ? 'active' : ''; },
+      ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
+      stopTunnelsImpl: () => { tunnelsStopped += 1; }, log: () => {},
+    });
+    assert.equal(r.stopped, true);
+    assert.ok(calls.some((c) => c[1].includes('stop')));
+    assert.equal(tunnelsStopped, 1);
+    const failed = stop({
+      home, accountHome: home, platform: 'linux',
+      execImpl: (_b, a) => { if (a.includes('is-active')) return 'active'; throw new Error('unit missing'); },
+      ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
+      stopTunnelsImpl: () => { tunnelsStopped += 1; }, log: () => {},
+    });
+    assert.equal(failed.stopped, false);
+    assert.equal(tunnelsStopped, 2, 'i tunnel vengono fermati anche se systemd fallisce');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('stop mac: bootout ferma davvero il job KeepAlive e pulisce i tunnel anche su errore', () => {
-  const calls = [];
-  const r = stop({ platform: 'mac', uid: 501, execImpl: (b, a) => calls.push([b, a]), stopTunnelsImpl: () => {}, log: () => {} });
-  assert.equal(r.stopped, true);
-  assert.ok(calls.some(([b, a]) => b === 'launchctl' && a[0] === 'bootout' && a[1] === 'gui/501/com.mmmbuto.nexuscrew'));
-  let cleaned = 0;
-  const failed = stop({
-    platform: 'mac', uid: 501,
-    execImpl: (_b, a) => { if (a[0] === 'print') return ''; throw new Error('not loaded'); },
-    stopTunnelsImpl: () => { cleaned += 1; }, log: () => {},
-  });
-  assert.equal(failed.stopped, false);
-  assert.match(failed.reason, /not loaded/);
-  assert.equal(cleaned, 1);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-stop-mac-'));
+  try {
+    const calls = [];
+    const r = stop({ home, accountHome: home, platform: 'mac', uid: 501, execImpl: (b, a) => calls.push([b, a]), stopTunnelsImpl: () => {}, log: () => {} });
+    assert.equal(r.stopped, true);
+    assert.ok(calls.some(([b, a]) => b === 'launchctl' && a[0] === 'bootout' && a[1] === 'gui/501/com.mmmbuto.nexuscrew'));
+    let cleaned = 0;
+    const failed = stop({
+      home, accountHome: home, platform: 'mac', uid: 501,
+      execImpl: (_b, a) => { if (a[0] === 'print') return ''; throw new Error('not loaded'); },
+      stopTunnelsImpl: () => { cleaned += 1; }, log: () => {},
+    });
+    assert.equal(failed.stopped, false);
+    assert.match(failed.reason, /not loaded/);
+    assert.equal(cleaned, 1);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('stop termux: no pidfile e idempotente e pulisce supervisor orfani', () => {
@@ -893,14 +923,18 @@ test('stop termux: no pidfile e idempotente e pulisce supervisor orfani', () => 
 });
 
 test('status linux: systemctl is-active (mock)', async () => {
-  const r = await status({
-    platform: 'linux',
-    execImpl: (b, a) => 'active',
-    log: () => {},
-    home: os.homedir(),
-  });
-  assert.equal(r.platform, 'linux');
-  assert.equal(r.running, true);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-status-linux-'));
+  try {
+    const r = await status({
+      platform: 'linux',
+      execImpl: (b, a) => 'active',
+      log: () => {},
+      home,
+      accountHome: home,
+    });
+    assert.equal(r.platform, 'linux');
+    assert.equal(r.running, true);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('status: celle con ncControl dal server locale, non fatale se non risponde', async () => {
@@ -919,7 +953,7 @@ test('status: celle con ncControl dal server locale, non fatale se non risponde'
       }),
     };
   };
-  const base = { home, platform: 'linux', execImpl: () => 'active', log: () => {}, fetchImpl: fetchVivo };
+  const base = { home, accountHome: home, platform: 'linux', execImpl: () => 'active', log: () => {}, fetchImpl: fetchVivo };
   const r = await status(base);
   assert.ok(Array.isArray(r.cells), 'server vivo: la sezione celle c\'e\'');
   const dev = r.cells.find((c) => c.cell === 'dev');
@@ -978,7 +1012,10 @@ test('linux/mac lifecycle riconosce un runtime portable anche col service manage
 test('restart portable usa lo stesso owner; un conflitto viene ricondotto al managed owner', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-runtime-owner-'));
   fs.mkdirSync(path.join(home, '.nexuscrew'), { recursive: true });
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => {
+    try { fermaServeDaPidfile(home); } catch (_) {}
+    fs.rmSync(home, { recursive: true, force: true });
+  });
 
   let portableStarts = 0;
   const first = portableFixture(home);
@@ -997,7 +1034,7 @@ test('restart portable usa lo stesso owner; un conflitto viene ricondotto al man
   t.after(() => { try { second.child.kill('SIGKILL'); } catch (_) {} });
   const calls = [];
   const conflict = restart({
-    home, platform: 'linux', log: () => {}, stopTunnelsImpl: () => {},
+    home, accountHome: home, platform: 'linux', log: () => {}, stopTunnelsImpl: () => {},
     execImpl: (bin, args) => { calls.push([bin, args]); return args.includes('is-active') ? 'active' : ''; },
     ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
   });
@@ -1293,7 +1330,7 @@ test('token rotate: service attivo -> restart (invalidazione reale)', () => {
   const { home } = initHome();
   const calls = [];
   tokenRotate({
-    home, platform: 'linux', log: () => {},
+    home, accountHome: home, platform: 'linux', log: () => {},
     execImpl: (b, a) => { calls.push([b, a]); return (a && a.includes('is-active')) ? 'active' : ''; },
     ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
   });
@@ -1305,7 +1342,7 @@ test('token rotate: guard failure happens before the token is changed', () => {
   const { home, token: oldToken } = initHome();
   const logs = [];
   const result = tokenRotate({
-    home, platform: 'linux', log: (line) => logs.push(line),
+    home, accountHome: home, platform: 'linux', log: (line) => logs.push(line),
     execImpl: (_bin, args) => args.includes('is-active') ? 'active' : '',
     ensureTmuxSurvivalImpl: () => { throw new Error('unsafe KillMode'); },
     restartImpl: () => { throw new Error('must not restart'); },
@@ -1322,7 +1359,7 @@ test('token rotate: restart failure reports an incomplete rotation without false
   const { home, token: oldToken } = initHome();
   const logs = [];
   const result = tokenRotate({
-    home, platform: 'linux', log: (line) => logs.push(line),
+    home, accountHome: home, platform: 'linux', log: (line) => logs.push(line),
     execImpl: (_bin, args) => args.includes('is-active') ? 'active' : '',
     ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
     restartImpl: () => ({ restarted: false, reason: 'health check failed' }),
@@ -1653,7 +1690,7 @@ test('update: npm ok -> installa @latest + restart se attivo', () => {
   try {
     const calls = [];
     const r = update({
-      platform: 'linux', home: dir, log: () => {},
+      platform: 'linux', home: dir, accountHome: dir, log: () => {},
       execImpl: (b, a) => { calls.push([b, a]); if (a && a.includes('is-active')) return 'active'; return ''; },
       ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
     });
@@ -1680,7 +1717,7 @@ test('update: restart fallito restituisce code 1 e non dichiara successo', () =>
   try {
     const logs = [];
     const r = update({
-      platform: 'linux', home: dir, log: (line) => logs.push(line),
+      platform: 'linux', home: dir, accountHome: dir, log: (line) => logs.push(line),
       execImpl: (_bin, args) => args && args.includes('is-active') ? 'active' : '',
       restartImpl: () => ({ restarted: false, reason: 'tmux survival guard failed' }),
     });
@@ -1761,7 +1798,7 @@ test('update: npm ok -> rigenera le definizioni sul node VIVO e applica daemon-r
 
   const calls = [];
   const r = update({
-    platform: 'linux', home: dir, log: () => {},
+    platform: 'linux', home: dir, accountHome: dir, log: () => {},
     execImpl: (b, a) => { calls.push(`${b} ${(a || []).join(' ')}`); return a && a.includes('is-active') ? 'active' : ''; },
     ensureTmuxSurvivalImpl: () => ({ killMode: 'process' }),
     restartImpl: () => ({ restarted: true }),

@@ -52,7 +52,7 @@ test('installFleetService linux: scrive unit + daemon-reload + enable, NESSUN re
     entryPath: path.join(home, 'repo', 'bin', 'nexuscrew.js'),
     repoRoot: path.join(home, 'repo'),
   });
-  const r = installFleetService('linux', content, { home, uid: 1000, installPath: target }, {
+  const r = installFleetService('linux', content, { home, accountHome: home, uid: 1000, installPath: target }, {
     execImpl: (b, a) => calls.push([b, a]),
   });
   assert.equal(r.written, true);
@@ -79,7 +79,7 @@ test('installFleetService mac: scrive plist com.mmmbuto.nexuscrew-fleet + bootst
     entryPath: path.join(home, 'repo', 'bin', 'nexuscrew.js'),
     repoRoot: path.join(home, 'repo'), home,
   });
-  const r = installFleetService('mac', content, { home, uid: 501, installPath: target }, {
+  const r = installFleetService('mac', content, { home, accountHome: home, uid: 501, installPath: target }, {
     execImpl: (b, a) => {
       calls.push([b, a]);
       if (a[0] === 'print') throw new Error('service not found');
@@ -121,7 +121,7 @@ test('installFleetService dry-run: nessuna scrittura FS, nessun exec', () => {
 test('installFleetService activation fallita: file PRESERVATO + failures raccolti (M1)', () => {
   const home = tmpHome();
   const target = path.join(home, 'fleet.service');
-  const r = installFleetService('linux', '# fake unit', { home, installPath: target }, {
+  const r = installFleetService('linux', '# fake unit', { home, accountHome: home, installPath: target }, {
     execImpl: () => { throw new Error('systemctl broken'); },
   });
   assert.equal(r.written, true);
@@ -333,7 +333,7 @@ test('runInit companion: builtin happy path -> installa companion (daemon-reload
   const fleetTarget = path.join(home, 'fleet.service');
   const calls = [];
   const r = runInit({
-    platform: 'linux', home, tmuxOk: true,
+    platform: 'linux', home, accountHome: home, tmuxOk: true,
     installPath: path.join(home, 'svc.service'), fleetInstallPath: fleetTarget,
     selectProvider: () => ({ mode: 'builtin' }),
     migrationGate: () => ({ blocked: false }),
@@ -352,7 +352,7 @@ test('runInit companion: activation fallita -> WARN + file preservato (non blocc
   const home = tmpHome();
   const fleetTarget = path.join(home, 'fleet.service');
   const r = runInit({
-    platform: 'linux', home, tmuxOk: true,
+    platform: 'linux', home, accountHome: home, tmuxOk: true,
     installPath: path.join(home, 'svc.service'), fleetInstallPath: fleetTarget,
     selectProvider: () => ({ mode: 'builtin' }),
     migrationGate: () => ({ blocked: false }),

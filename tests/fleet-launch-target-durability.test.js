@@ -320,3 +320,275 @@ test('the commit plan survives consecutive failures until the chain completes', 
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+// --- Schema v2 con identity v1, darwin-host, UUID lowercase e invarianza Linux ---
+
+const BOOT_LOWER = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+const BOOT_UPPER = BOOT_LOWER.toUpperCase();
+const DARWIN_ID = { v: 1, platform: 'darwin', unit: 'epoch-sec' };
+const LINUX_ID = { v: 1, platform: 'linux', unit: 'ticks' };
+
+function preparedBase(extra = {}) {
+  return {
+    launchId: LAUNCH_ID,
+    family: 'other',
+    cellId: 'Dev',
+    ownerInstanceId: null,
+    tmuxSocket: '/synthetic/tmux-1000/default',
+    bootId: BOOT_LOWER,
+    pidNs: '4026531836',
+    daemonInc: 'daemon-inc-1',
+    res: null,
+    ora: 1704067200000,
+    ...extra,
+  };
+}
+
+test('schema v2: pidNs darwin-host accettato SOLO con identity darwin valida, rifiutato su linux o senza identity', () => {
+  const root = scratch();
+  try {
+    // 1) darwin-host + identity darwin valida -> prepared -> creating -> created -> attested qualificato
+    const okDarwin = target.registraPrepared(root, 'CellDarwin', preparedBase({
+      pidNs: 'darwin-host',
+      identity: DARWIN_ID,
+    }));
+    assert.deepEqual(okDarwin, { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellDarwin', {
+      launchId: LAUNCH_ID, da: 'prepared', a: 'creating', ora: 1704067200010,
+    }), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellDarwin', {
+      launchId: LAUNCH_ID, da: 'creating', a: 'created',
+      campi: {
+        sessionId: '$5', windowId: '@7', paneId: '%9',
+        serverPid: 4242, serverStarttime: 1704067200,
+        holdPid: 1111, holdStarttime: 1704067205,
+        identity: DARWIN_ID,
+      },
+      ora: 1704067200020,
+    }), { ok: true });
+    // Cambio di piattaforma/contratto via avanza.campi.identity -> rifiutato
+    assert.deepEqual(target.avanza(root, 'CellDarwin', {
+      launchId: LAUNCH_ID, da: 'created', a: 'attested',
+      campi: { panePid: 2222, paneStarttime: 1704067210, identity: LINUX_ID },
+      ora: 1704067200030,
+    }), { ok: false, codice: 'campi' });
+    assert.deepEqual(target.avanza(root, 'CellDarwin', {
+      launchId: LAUNCH_ID, da: 'created', a: 'attested',
+      campi: { panePid: 2222, paneStarttime: 1704067210, serverPid: 4242 },
+      ora: 1704067200030,
+    }), { ok: true });
+    const lettoD = target.leggi(root, 'CellDarwin');
+    assert.equal(lettoD.stato, 'presente');
+    assert.equal(lettoD.record.qualificato, true);
+    assert.equal(lettoD.record.incerto, false);
+    assert.equal(lettoD.record.bootId, BOOT_LOWER);
+    assert.equal(lettoD.record.pidNs, 'darwin-host');
+    assert.deepEqual(lettoD.record.identity, DARWIN_ID);
+    assert.equal(lettoD.record.serverStarttime, 1704067200);
+    assert.equal(lettoD.record.holdStarttime, 1704067205);
+    assert.equal(lettoD.record.paneStarttime, 1704067210);
+
+    // 2) darwin-host su identity Linux -> rifiutato in scrittura e qualificato:false in lettura
+    const noLinuxDarwinHost = target.registraPrepared(root, 'CellBad1', preparedBase({
+      pidNs: 'darwin-host',
+      identity: LINUX_ID,
+    }));
+    assert.equal(noLinuxDarwinHost.ok, false);
+    assert.equal(noLinuxDarwinHost.motivo, 'pidNs');
+
+    // 3) darwin-host senza identity -> rifiutato in scrittura
+    const noBareDarwinHost = target.registraPrepared(root, 'CellBad2', preparedBase({
+      pidNs: 'darwin-host',
+    }));
+    assert.equal(noBareDarwinHost.ok, false);
+    assert.equal(noBareDarwinHost.motivo, 'pidNs');
+
+    // 4) pidNs numerico su identity Darwin -> rifiutato
+    const noNumericDarwin = target.registraPrepared(root, 'CellBad3', preparedBase({
+      pidNs: '4026531836',
+      identity: DARWIN_ID,
+    }));
+    assert.equal(noNumericDarwin.ok, false);
+    assert.equal(noNumericDarwin.motivo, 'pidNs');
+
+    // 5) UUID maiuscolo -> rifiutato in scrittura
+    const noUpperUuid = target.registraPrepared(root, 'CellBad4', preparedBase({
+      bootId: BOOT_UPPER,
+      identity: LINUX_ID,
+    }));
+    assert.equal(noUpperUuid.ok, false);
+    assert.equal(noUpperUuid.motivo, 'bootId');
+
+    // 6) identity malformata (versione o unit incoerente) -> rifiutata in scrittura
+    assert.equal(target.registraPrepared(root, 'CellBad5', preparedBase({
+      identity: { v: 2, platform: 'darwin', unit: 'epoch-sec' },
+    })).motivo, 'identity');
+    assert.equal(target.registraPrepared(root, 'CellBad6', preparedBase({
+      pidNs: 'darwin-host',
+      identity: { v: 1, platform: 'darwin', unit: 'ticks' },
+    })).motivo, 'identity');
+
+    // In lettura da disco: record invalidi restano presenti (mai cancellati) con qualificato:false
+    const dirTarget = path.join(root, target.DIR);
+    const scriviRaw = (sess, obj) => fs.writeFileSync(
+      path.join(dirTarget, `${sess}.json`),
+      `${JSON.stringify({ version: 2, phase: 'prepared', family: 'other', launchId: LAUNCH_ID, cellId: 'Dev', session: sess, ownerInstanceId: null, tmuxSocket: '/synthetic/sock', daemonInc: 'inc', res: null, incerto: true, ts: 1, ...obj })}\n`,
+      { mode: 0o600 },
+    );
+    scriviRaw('DiskLinuxDarwinHost', { bootId: BOOT_LOWER, pidNs: 'darwin-host', identity: LINUX_ID });
+    scriviRaw('DiskBareDarwinHost', { bootId: BOOT_LOWER, pidNs: 'darwin-host' });
+    scriviRaw('DiskUpperBoot', { bootId: BOOT_UPPER, pidNs: '4026531836', identity: LINUX_ID });
+    for (const sess of ['DiskLinuxDarwinHost', 'DiskBareDarwinHost', 'DiskUpperBoot']) {
+      const r = target.leggi(root, sess);
+      assert.equal(r.stato, 'presente', `${sess} non viene cancellato`);
+      assert.equal(r.record.qualificato, false, `${sess} deve essere qualificato:false`);
+      assert.equal(fs.existsSync(path.join(dirTarget, `${sess}.json`)), true);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Su Android l'app non legge /proc/<pid>/ns/pid: il record porta il marcatore
+// android-no-pidns al posto dell'inode. Lo decide l'identity del record, non la
+// piattaforma di chi lo legge, quindi gli stessi file si provano da qui.
+const ANDROID_ID = { v: 1, platform: 'android', unit: 'ticks' };
+
+test('schema v2: pidNs android-no-pidns accettato SOLO con identity android valida, rifiutato su linux, darwin o senza identity', () => {
+  const root = scratch();
+  try {
+    // 1) android-no-pidns + identity android valida -> prepared -> creating -> created -> attested qualificato
+    const okAndroid = target.registraPrepared(root, 'CellAndroid', preparedBase({
+      pidNs: 'android-no-pidns',
+      identity: ANDROID_ID,
+    }));
+    assert.deepEqual(okAndroid, { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellAndroid', {
+      launchId: LAUNCH_ID, da: 'prepared', a: 'creating', ora: 1704067200010,
+    }), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellAndroid', {
+      launchId: LAUNCH_ID, da: 'creating', a: 'created',
+      campi: {
+        sessionId: '$5', windowId: '@7', paneId: '%9',
+        serverPid: 4242, serverStarttime: 1704067200,
+        holdPid: 1111, holdStarttime: 1704067205,
+        identity: ANDROID_ID,
+      },
+      ora: 1704067200020,
+    }), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellAndroid', {
+      launchId: LAUNCH_ID, da: 'created', a: 'attested',
+      campi: { panePid: 2222, paneStarttime: 1704067210, serverPid: 4242 },
+      ora: 1704067200030,
+    }), { ok: true });
+    const lettoA = target.leggi(root, 'CellAndroid');
+    assert.equal(lettoA.stato, 'presente');
+    assert.equal(lettoA.record.qualificato, true);
+    assert.equal(lettoA.record.incerto, false);
+    assert.equal(lettoA.record.pidNs, 'android-no-pidns');
+    assert.deepEqual(lettoA.record.identity, ANDROID_ID);
+
+    // 2) il marcatore con un'altra identity, o senza -> rifiutato in scrittura
+    const conMarcatore = (identity) => preparedBase({ pidNs: 'android-no-pidns', ...(identity ? { identity } : {}) });
+    for (const [sess, identity] of [['CellBadA1', LINUX_ID], ['CellBadA2', DARWIN_ID], ['CellBadA3', undefined]]) {
+      const rifiutato = target.registraPrepared(root, sess, conMarcatore(identity));
+      assert.equal(rifiutato.ok, false, sess);
+      assert.equal(rifiutato.motivo, 'pidNs', sess);
+    }
+
+    // 3) con identity android l'inode resta accettato, e la marca di Darwin no
+    assert.deepEqual(target.registraPrepared(root, 'CellAndroidInode', preparedBase({ identity: ANDROID_ID })), { ok: true });
+    assert.equal(target.registraPrepared(root, 'CellBadA4', preparedBase({
+      pidNs: 'darwin-host',
+      identity: ANDROID_ID,
+    })).motivo, 'pidNs');
+
+    // 4) identity malformata (unit incoerente) -> rifiutata in scrittura
+    assert.equal(target.registraPrepared(root, 'CellBadA5', preparedBase({
+      pidNs: 'android-no-pidns',
+      identity: { v: 1, platform: 'android', unit: 'epoch-sec' },
+    })).motivo, 'identity');
+
+    // In lettura da disco: il marcatore con un'altra identity, o senza, resta
+    // presente (mai cancellato) e non e' qualificato
+    const dirTarget = path.join(root, target.DIR);
+    const scriviRaw = (sess, obj) => fs.writeFileSync(
+      path.join(dirTarget, `${sess}.json`),
+      `${JSON.stringify({ version: 2, phase: 'prepared', family: 'other', launchId: LAUNCH_ID, cellId: 'Dev', session: sess, ownerInstanceId: null, tmuxSocket: '/synthetic/sock', daemonInc: 'inc', res: null, incerto: true, ts: 1, ...obj })}\n`,
+      { mode: 0o600 },
+    );
+    scriviRaw('DiskLinuxAndroidMarker', { bootId: BOOT_LOWER, pidNs: 'android-no-pidns', identity: LINUX_ID });
+    scriviRaw('DiskDarwinAndroidMarker', { bootId: BOOT_LOWER, pidNs: 'android-no-pidns', identity: DARWIN_ID });
+    scriviRaw('DiskBareAndroidMarker', { bootId: BOOT_LOWER, pidNs: 'android-no-pidns' });
+    for (const sess of ['DiskLinuxAndroidMarker', 'DiskDarwinAndroidMarker', 'DiskBareAndroidMarker']) {
+      const r = target.leggi(root, sess);
+      assert.equal(r.stato, 'presente', `${sess} non viene cancellato`);
+      assert.equal(r.record.qualificato, false, `${sess} deve essere qualificato:false`);
+      assert.equal(fs.existsSync(path.join(dirTarget, `${sess}.json`)), true);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('schema v2: record Linux legacy senza identity resta leggibile e qualificato; record golden Linux invariato salvo identity additivo', () => {
+  const root = scratch();
+  try {
+    // Record Linux senza identity (forma preesistente): leggibile, qualificato e avanzabile.
+    assert.deepEqual(target.registraPrepared(root, 'CellLegacy', preparedBase()), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellLegacy', {
+      launchId: LAUNCH_ID, da: 'prepared', a: 'creating', ora: 1704067200010,
+    }), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellLegacy', {
+      launchId: LAUNCH_ID, da: 'creating', a: 'created',
+      campi: {
+        sessionId: '$5', windowId: '@7', paneId: '%9',
+        serverPid: 4242, serverStarttime: 12345,
+        holdPid: 1111, holdStarttime: 12346,
+      },
+      ora: 1704067200020,
+    }), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellLegacy', {
+      launchId: LAUNCH_ID, da: 'created', a: 'attested',
+      campi: { panePid: 2222, paneStarttime: 12347, serverPid: 4242 },
+      ora: 1704067200030,
+    }), { ok: true });
+
+    const lettoLegacy = target.leggi(root, 'CellLegacy');
+    assert.equal(lettoLegacy.stato, 'presente');
+    assert.equal(lettoLegacy.record.qualificato, true);
+    assert.equal(lettoLegacy.record.identity, null);
+
+    // Record Linux nuovo con identity additivo: serializzato identico al golden salvo `identity`.
+    assert.deepEqual(target.registraPrepared(root, 'CellNew', preparedBase({ identity: LINUX_ID })), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellNew', {
+      launchId: LAUNCH_ID, da: 'prepared', a: 'creating', ora: 1704067200010,
+    }), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellNew', {
+      launchId: LAUNCH_ID, da: 'creating', a: 'created',
+      campi: {
+        sessionId: '$5', windowId: '@7', paneId: '%9',
+        serverPid: 4242, serverStarttime: 12345,
+        holdPid: 1111, holdStarttime: 12346,
+      },
+      ora: 1704067200020,
+    }), { ok: true });
+    assert.deepEqual(target.avanza(root, 'CellNew', {
+      launchId: LAUNCH_ID, da: 'created', a: 'attested',
+      campi: { panePid: 2222, paneStarttime: 12347, serverPid: 4242 },
+      ora: 1704067200030,
+    }), { ok: true });
+
+    const rawLegacy = JSON.parse(fs.readFileSync(path.join(root, target.DIR, 'CellLegacy.json'), 'utf8'));
+    const rawNew = JSON.parse(fs.readFileSync(path.join(root, target.DIR, 'CellNew.json'), 'utf8'));
+    assert.deepEqual(rawNew.identity, LINUX_ID);
+    const { identity: _rimosso, ...senzaIdentity } = rawNew;
+    assert.deepEqual(
+      { ...senzaIdentity, session: 'CellLegacy' },
+      rawLegacy,
+      'il record Linux serializzato coincide con il golden preesistente salvo il blocco additivo identity',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

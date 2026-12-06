@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.80 strato 2a — parser del composer (C6): enum chiuso empty | occupied |
+// Parser del composer con enum chiuso empty | occupied |
 // unknown. Regole non negoziabili: lo stripping degli attributi non puo'
 // trasformare un testo perso in empty; colore/tema sconosciuto, attributi
 // assenti o caso indistinguibile -> unknown; perdita di informazione ->
@@ -58,7 +58,7 @@ test('parser: senza contratto qualificato -> SEMPRE unknown (guardia conservativ
   // contratto di un altro client
   assert.equal(composerOccupied(CLAUDE_EMPTY, 'claude', { ...SIM_CLAUDE_CONTRACT, client: 'kimi' }), 'unknown');
   // Kimi: nessun parser qualificato in 2a -> unknown, mai un parser Claude
-  // travestito da Kimi (decisione 3)
+  // travestito da Kimi
   assert.equal(composerOccupied(KIMI_BOX_EMPTY, 'kimi', undefined), 'unknown');
   assert.equal(composerOccupied(KIMI_BOX_EMPTY, 'kimi', SIM_CLAUDE_CONTRACT), 'unknown');
   // client senza composer

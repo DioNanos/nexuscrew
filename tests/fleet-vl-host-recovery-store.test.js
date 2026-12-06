@@ -1053,6 +1053,120 @@ test('a fresh peer proof is persisted before the blocking trace is lifted', asyn
   );
 });
 
+// The host platform is read in a single place inside the stop module, behind
+// every guard of the recovery, so the exception can be exercised without a
+// phone: the value is replaced and restored in a finally, never passed as a
+// parameter. It stays replaced until the call is over, because the module reads
+// it again after every await.
+async function conPiattaforma(valore, fn) {
+  const desc = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: valore, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, 'platform', desc);
+  }
+}
+
+// On android the application cannot read /proc/<pid>/ns/pid: the registered
+// tuple carries this marker in place of the inode, and it is a proof only there.
+const MARCATORE_ANDROID = 'android-no-pidns';
+
+test('a peer proof that carries the Android marker lifts the block on android, and nowhere else', async (t) => {
+  const mod = caricaModuloRecovery();
+  const fx = creaFixture(t);
+  // The registered tuple carries the marker in place of the inode.
+  fx.record.hostIdentity = { ...fx.record.hostIdentity, pidNamespaceInode: MARCATORE_ANDROID };
+  hostStop.scriviContesto(fx.stateDir, fx.record);
+  const digest = computeContextDigest(fx.record);
+  const rifiuto = hexId(16);
+  seedEvent(fx.stateDir, { launchId: fx.record.launchId, attemptId: rifiuto, seq: 1, kind: 'cli-attempt', contextDigest: digest });
+  seedEvent(fx.stateDir, {
+    launchId: fx.record.launchId, attemptId: rifiuto, seq: 2, kind: 'cli-refusal', contextDigest: digest, reason: 'peer_mismatch',
+  });
+
+  const h = fx.record.hostIdentity;
+  const peer = {
+    schema_version: 1,
+    state: 'verified',
+    pid: h.pid,
+    uid: h.uid,
+    boot_id: h.bootId,
+    pidns: h.pidNamespaceInode,
+    starttime: h.startTicks,
+    pgid: h.pgid,
+    sid: h.sid,
+  };
+  const eventiOra = () => {
+    const dir = path.join(fx.stateDir, 'recovery-events');
+    return fs.readdirSync(dir).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')));
+  };
+  const senzaProva = (motivo) => assert.equal(eventiOra().some((ev) => ev.kind === 'peer-verified'), false, motivo);
+
+  const segnale = doppioSegnale();
+  function creaConSonda(probeRoot) {
+    return mod.createHostRecovery({
+      fsRecovery: fs,
+      publishExclusive: PUB_EXCL,
+      // The signal and the wait are doubles: a test never reaches the kernel,
+      // and the proof is about the trace, not about the delivery.
+      killProcess: segnale.killProcess,
+      attesaImpl: async () => {},
+      osservaKernel: () => ({ state: 'observed', processState: 'S', identity: { ...h } }),
+      identitaNodo: () => ({ bootId: BOOT_ID, pidNamespaceInode: MARCATORE_ANDROID }),
+      identitaCoordinatore: () => ({ pgid: COORD_PID, sid: COORD_PID }),
+      monoNow: () => 60000,
+      probeRoot,
+    });
+  }
+  async function prova(factory) {
+    const opened = factory.openAttempt(ctxPer(fx), 'silent');
+    assert.equal(opened && opened.ok, true, 'the attempt is admitted on a blocking trace: the proof needs a place');
+    try {
+      return await factory.recover(opened.attempt, 'silent');
+    } finally {
+      factory.closeAttempt(opened.attempt);
+    }
+  }
+  const sondaViva = async () => ({ r: { ok: true }, stato: { ok: true, state: 'live', peer_identity: { ...peer } } });
+
+  // On linux and macOS the record itself is refused before anything is read:
+  // the marker is not a namespace there, and the trace reads uncertain.
+  for (const piattaforma of ['linux', 'darwin']) {
+    const letto = await conPiattaforma(piattaforma, async () => {
+      const traccia = mod.createHostRecovery({ fsRecovery: fs }).readTrace({ stateDir: fx.stateDir, record: fx.record });
+      const aperto = creaConSonda(sondaViva).openAttempt(ctxPer(fx), 'silent');
+      return { traccia: traccia.state, aperto };
+    });
+    assert.equal(letto.traccia, 'uncertain', piattaforma);
+    assert.equal(letto.aperto && letto.aperto.ok, false, piattaforma);
+    assert.equal(letto.aperto.code, 'RECORD', piattaforma);
+  }
+  senzaProva('no platform but android writes the proof');
+
+  // On android a peer that shows the inode in place of the marker is another
+  // process as far as the record is concerned: the block stays.
+  const conInode = await conPiattaforma('android', () => prova(creaConSonda(async () => ({
+    r: { ok: true }, stato: { ok: true, state: 'live', peer_identity: { ...peer, pidns: PID_NS } },
+  }))));
+  assert.equal(conInode.code, 'TRACE_BLOCKED', 'on android the inode does not stand for the marker');
+  senzaProva('a peer with another namespace writes no proof');
+
+  // On android the same peer, marker and all, is the proof: it is written, it
+  // is bound to the registered tuple, and the block is lifted.
+  const out = await conPiattaforma('android', () => prova(creaConSonda(sondaViva)));
+  assert.notEqual(out.code, 'TRACE_BLOCKED', 'on android the marker closes the comparison');
+  const prova1 = eventiOra().filter((ev) => ev.kind === 'peer-verified');
+  assert.equal(prova1.length, 1, 'exactly one proof is recorded');
+  assert.equal(prova1[0].seq > 2, true, 'the proof is recorded after the refusal it lifts');
+  assert.equal(prova1[0].contextDigest, digest, 'the proof is bound to the registered tuple, marker included');
+  assert.deepEqual(
+    segnale.chiamate,
+    [{ pid: HOST_PID, sig: 'SIGTERM' }, { pid: HOST_PID, sig: 'SIGKILL' }],
+    'the proof lifts the block, one TERM follows, and the kill follows the term',
+  );
+});
+
 test('an existing name with different bytes is a conflict, not a confirmation of the append', async (t) => {
   const mod = caricaModuloRecovery();
   const fx = creaFixture(t);

@@ -445,7 +445,7 @@ test('canale vero: ready-to-exit e EOF diventano killed-clean, il solo ack no', 
   assert.equal(visti.some((f) => JSON.stringify(f).includes(token)), false);
 });
 
-function mondo(t, lease) {
+function mondo(t, lease, extraCtx = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-gs-'));
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { mode: 0o700 });
@@ -541,6 +541,7 @@ process.exit(0);
     },
     leaseManager: lease,
     boot: loadDefinitions(defsPath),
+    ...extraCtx,
   });
   t.after(() => { try { runtime.shutdown(); } catch (_) {} fs.rmSync(root, { recursive: true, force: true }); });
   return {
@@ -696,6 +697,93 @@ test('down: canale spento e\' identity-lost, nessuno kill-session, nessuno stop 
 test('down: EOF senza impegno e\' stop-unknown', async (t) => {
   const lease = leaseFinto('eof-senza-impegno');
   const w = mondo(t, lease);
+  await w.runtime.up('CellaGS');
+  await assert.rejects(() => w.runtime.down('CellaGS'), (e) => e.fleetCode === 'STOP_UNKNOWN' && e.data.outcome === 'stop-unknown');
+});
+
+test('down: attendiUscita del runtime instrada starttime via processIdentity e pollMs per piattaforma', async (t) => {
+  for (const [platform, expectedPollMs, expectedStart] of [
+    ['darwin', 100, 1795168800],
+    ['linux', 20, 445566],
+    ['android', 20, 778899],
+  ]) {
+    const captured = [];
+    const lease = leaseFinto('pulito');
+    lease.attendiUscita = async (cellId, opts) => {
+      captured.push({ cellId, opts });
+      return { provato: true };
+    };
+    const readPids = [];
+    const w = mondo(t, lease, {
+      platform,
+      processIdentity: {
+        leggiStarttimeProc: (pid, o) => {
+          readPids.push({ pid, platform: o && o.platform });
+          return pid === 2222 ? expectedStart : 9999;
+        },
+        leggiIdentitaProc: (pid) => ({ esito: 'presente', nascita: pid === 2222 ? expectedStart : 9999 }),
+        identitaNodo: () => (platform === 'darwin'
+          ? { bootId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', pidNamespaceInode: 'darwin-host' }
+          : { bootId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', pidNamespaceInode: '4026531836' }),
+        bootIdNodo: () => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      },
+    });
+    await w.runtime.up('CellaGS');
+    const out = await w.runtime.down('CellaGS');
+    assert.equal(out.outcome, 'killed-clean');
+    assert.equal(captured.length, 1, `${platform}: attendiUscita called once`);
+    assert.equal(captured[0].opts.panePid, 2222);
+    assert.equal(captured[0].opts.starttime, expectedStart, `${platform}: starttime must come from processIdentity seam`);
+    assert.equal(captured[0].opts.pollMs, expectedPollMs, `${platform}: pollMs must be ${expectedPollMs}`);
+    assert.ok(readPids.some((r) => r.pid === 2222 && r.platform === platform), `${platform}: processIdentity called with platform`);
+  }
+});
+
+// --- Darwin: the group of the supervisor comes from ps, not from /proc -------
+
+function mondoDarwin(t, { tabella, gruppoSup = 2000000000 }) {
+  const lease = leaseFinto('pulito');
+  // The real post-exit observation, not the lease mock.
+  lease.osservaGruppo = () => null;
+  const stato = { uscito: false, letture: 0 };
+  lease.attendiUscita = async () => { stato.uscito = true; return { provato: true }; };
+  const NASCITA_PANE = 1795168800;
+  const w = mondo(t, lease, {
+    platform: 'darwin',
+    leggiProcessi: () => { stato.letture += 1; return tabella(stato, gruppoSup); },
+    processIdentity: {
+      leggiStarttimeProc: (pid) => (pid === 2222 ? NASCITA_PANE : 9999),
+      leggiIdentitaProc: (pid) => {
+        if (pid === gruppoSup) {
+          return stato.uscito ? { esito: 'assente', nascita: null } : { esito: 'presente', nascita: 555, stato: undefined };
+        }
+        return { esito: 'presente', nascita: pid === 2222 ? NASCITA_PANE : 9999 };
+      },
+      identitaNodo: () => ({ bootId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', pidNamespaceInode: 'darwin-host' }),
+      bootIdNodo: () => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    },
+  });
+  return { w, stato };
+}
+
+test('down su Darwin: uscito provato, gruppo letto da ps: killed-clean, non STOP_UNKNOWN', async (t) => {
+  // pgrp 2000000000 does not exist on any kernel: the real kill(-pgrp, 0) of
+  // the probe answers ESRCH, so no process is ever signalled.
+  const { w, stato } = mondoDarwin(t, {
+    tabella: (s, g) => {
+      const tab = new Map([[process.pid, { pgrp: 7, stato: 'S' }]]);
+      if (!s.uscito) tab.set(2222, { pgrp: g, stato: 'S' });
+      return tab;
+    },
+  });
+  await w.runtime.up('CellaGS');
+  const out = await w.runtime.down('CellaGS');
+  assert.equal(out.outcome, 'killed-clean');
+  assert.ok(stato.letture >= 2, 'the supervisor group and the daemon group both come from the ps table');
+});
+
+test('down su Darwin: ps illeggibile resta STOP_UNKNOWN, il blocco non si apre', async (t) => {
+  const { w } = mondoDarwin(t, { tabella: () => null });
   await w.runtime.up('CellaGS');
   await assert.rejects(() => w.runtime.down('CellaGS'), (e) => e.fleetCode === 'STOP_UNKNOWN' && e.data.outcome === 'stop-unknown');
 });

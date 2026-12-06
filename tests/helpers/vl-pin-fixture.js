@@ -1,4 +1,5 @@
 'use strict';
+require('./vl-tmpdir-guard.cjs'); // per-process TMPDIR guard (direct node --test runs)
 // Fixture PER-TEST del pin locale su Linux. Misura la flock di SISTEMA reale
 // del container (sha256, versione, dev/ino, uid, modo) e costruisce con quei
 // dati un manifest «aggiornato» per il singolo test: hash e versione diversi,

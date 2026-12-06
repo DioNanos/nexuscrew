@@ -128,7 +128,7 @@ test('stop non dimostrato: il record resta e un nuovo avvio e rifiutato', async 
   assert.equal(JSON.parse(fs.readFileSync(w.record, 'utf8')).incerto, true, 'il record resta incerto');
 });
 
-// --- S3 giro 3: presenza IGNOTA sul canale posseduto ----------------------
+// --- presenza IGNOTA sul canale posseduto ----------------------
 //
 // Con un record incerto e un canale posseduto NON morto, un timeout/un throw/
 // una risposta non qualificata NON provano l'assenza: il canale e la sua entry

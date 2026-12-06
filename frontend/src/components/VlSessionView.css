@@ -31,3 +31,39 @@
 .nc-vl-session-body .nc-vl-ev-done { color: #8fd0a8; }
 .nc-vl-session-body .nc-vl-ev.error { color: #e08a8a; }
 .nc-vl-session-body .nc-vl-ev.gap { color: #c9b46a; font-size: 12px; }
+.nc-vl-session-footer {
+  flex: 0 0 auto;
+  border-top: 1px solid #1f3325;
+  padding: 10px 20px 14px;
+  background: #0c120d;
+}
+.nc-vl-composer {
+  max-width: 70ch; margin: 0 auto;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.nc-vl-composer-row {
+  display: flex; gap: 8px; align-items: flex-end;
+}
+.nc-vl-composer-input {
+  flex: 1 1 auto; min-width: 0;
+  resize: vertical;
+  background: #0a0e0a; color: #cfe;
+  border: 1px solid #294533; border-radius: 6px;
+  padding: 8px 10px;
+  font: inherit; font-size: 13px; line-height: 1.4;
+}
+.nc-vl-composer-input:disabled {
+  opacity: 0.55; cursor: not-allowed;
+}
+.nc-vl-composer-send { flex: 0 0 auto; }
+.nc-vl-composer-meta {
+  display: flex; justify-content: flex-end;
+}
+.nc-vl-composer-counter { color: #6f8f7a; font-size: 11px; }
+.nc-vl-composer-counter.over { color: #e08a8a; font-weight: 600; }
+.nc-vl-composer-error { color: #e08a8a; font-size: 12px; }
+.nc-vl-composer-offline { color: #c9b46a; font-size: 12px; }
+.nc-vl-composer-status { font-size: 12px; color: #7fa88f; }
+.nc-vl-composer-status.accepted { color: #8fd0a8; }
+.nc-vl-composer-status.rejected { color: #e08a8a; }
+.nc-vl-composer-status.unknown { color: #c9b46a; }

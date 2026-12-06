@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.80 strato 2a — guardie di consegna sulla deadline (C7):
+// Guardie di consegna sulla deadline:
 //  - la deadline si controlla DOPO ogni await, prima di accettare ready o di
 //    proseguire verso il paste (capture tardivo, gate MCP, readyWaitMs: 0);
 //  - timeout del capture e sleep limitati al RESIDUO, mai finestre nuove;

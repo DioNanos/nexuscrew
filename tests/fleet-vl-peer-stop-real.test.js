@@ -1,5 +1,5 @@
 'use strict';
-// Pezzo 4, prima parte: i primi negativi del disegno F1 §4 con il binario
+// Prove negative dello stop di un host VL con il binario
 // VL VERO (non un finto). Tre prove:
 //  1. capacità peer/stop ASSENTE (binario vero più vecchio, che dichiara
 //     solo host_stop_v1) — up RIFIUTATO prima dello spawn, zero effetti;
@@ -14,7 +14,8 @@
 // Pezzo 4, seconda parte (P4b), stesso file e stesso isolamento:
 //  4. sostituzione FRA osservazione e stop: la qualifica vede A vivo, poi B
 //     prende la root; lo stop protetto col CLI VERO rifiuta peer_mismatch
-//     (zero stop su B) e il down NC è fail-closed con record e lease trattenuti;
+//     (zero stop su B); poi il down NC vede A morto e B sulla stessa cella,
+//     riattesta B in host-context.json + traccia e ferma B via host-stop CLI;
 //  5. PID riusato / nascita diversa: tuple registrata manomessa (stesso pid,
 //     starttime diverso) — down rifiutato e CLI VERO che risponde peer_mismatch;
 //  6. positivo up/down/up: una consegna del prompt per up, respawn zero, e al
@@ -43,7 +44,9 @@ const { atomicWrite } = require('../lib/fleet/definitions.js');
 const { createBuiltinFleet } = require('../lib/fleet/builtin.js');
 const { vlCellBaseDir } = require('../lib/fleet/managed.js');
 const { radiceServer } = require('../lib/fleet/vl-roots.js');
-const { tuplaAttesaDaRecord, qualificaIsolamentoHost, fermaHost } = require('../lib/fleet/vl-host-stop.js');
+const {
+  tuplaAttesaDaRecord, qualificaIsolamentoHost, fermaHost, dirTracciaRiattestazione,
+} = require('../lib/fleet/vl-host-stop.js');
 const { OWNER_INSTANCE_ID } = require('./helpers/vl-attestato.js');
 
 const REALE = process.env.NC_VL_REAL_BIN || '';
@@ -424,11 +427,23 @@ test('VL vero: il diagnostico punta a un ALTRO processo vivo — tuple del vero 
   // fail-closed. Zero stop: né il decoy, né — per non poter provare quale
   // processo fermare — il vero host. È il nucleo del negativo: un pid
   // diagnostico che punta altrove non autorizza NESSUNO stop.
-  await assert.rejects(() => fleet.down('CellaPre'), (e) => e.status === 500
-    && e.fleetCode === 'HOST_STOP_FAILED'
-    && e.data && e.data.outcome === 'host-stop-failed'
-    && e.data.motivoIsolamento === 'ignoto',
-  'il rifiuto deve essere fail-closed sull\'isolamento ignoto');
+  let esitoDown = null;
+  let errDown = null;
+  try {
+    esitoDown = await fleet.down('CellaPre');
+  } catch (e) {
+    errDown = e;
+  }
+  if (!errDown) {
+    assert.fail(`il rifiuto deve essere fail-closed sull'isolamento ignoto, ma down è riuscito: ${JSON.stringify(esitoDown)}`);
+  }
+  assert.ok(
+    errDown.status === 500
+      && errDown.fleetCode === 'HOST_STOP_FAILED'
+      && errDown.data && errDown.data.outcome === 'host-stop-failed'
+      && errDown.data.motivoIsolamento === 'ignoto',
+    `il rifiuto deve essere fail-closed sull'isolamento ignoto — ricevuto ${errDown.name} status=${errDown.status} fleetCode=${errDown.fleetCode} msg=${errDown.message} data=${JSON.stringify(errDown.data)}`,
+  );
   assert.equal(vivo(decoy.pid), true, 'il processo-decoy è VIVO: zero stop su di lui');
   assert.equal(vivo(host.figlio.pid), true, 'il vero host è VIVO: senza prova, nessuno stop');
   // Il lancio incerto non si riapre da solo e non genera nuovi comandi.
@@ -516,18 +531,56 @@ test('VL vero: host SOSTITUITO fra osservazione e stop — il CLI rifiuta peer_m
   assert.equal(vivo(b.figlio.pid), true, 'B VIVO: zero stop su di lui');
   assert.equal(statoVero(w).state, 'live', 'B serve ancora: nessuno Shutdown è partito');
 
-  // E il runtime intero resta fail-closed: il down NC osserva B, non coincide
-  // con la tuple registrata (A) e rifiuta senza nemmeno un comando di stop;
-  // record e lease restano trattenuti (nessun riavvio automatico).
-  await assert.rejects(() => fleet.down('CellaPre'), (e) => e.status === 500
-    && e.fleetCode === 'HOST_STOP_FAILED'
-    && e.data && e.data.outcome === 'host-stop-failed'
-    && e.data.motivoIsolamento === 'ignoto',
-  'il down rifiuta fail-closed: la tuple osservata (B) non è quella registrata (A)');
-  assert.equal(vivo(b.figlio.pid), true, 'B ancora vivo dopo il down rifiutato');
-  await assert.rejects(() => fleet.up('CellaPre'), (e) => e.status === 409 && e.fleetCode === 'SESSION_DUPLICATE',
-    'record e lease trattenuti: il lancio bloccato non si riapre da solo');
-  assert.equal(vivo(b.figlio.pid), true, 'B sempre vivo');
+  // Quando il down NC osserva B sulla stessa root con A provato morto,
+  // peer_identity verified, lock + claim + socket appartenenti a questa cella,
+  // qualificaIsolamentoHost riattesta B (host-context.json + traccia
+  // host-reattest-trace.jsonl con intent e committed) e lo ferma nella prima
+  // fase tramite `internal host-stop --expected <B>` (shutdown_ack); la seconda
+  // fase dopo il teardown trova `none` (down.host === 'host-already-stopped'),
+  // mentre l'invio via internal è attestato in down.hostDetail.
+  let down;
+  try {
+    down = await fleet.down('CellaPre');
+  } catch (e) {
+    assert.fail(
+      `fleet.down('CellaPre') rifiutato (${e && e.status}/${e && e.fleetCode}): ${e && e.message}; data=${JSON.stringify(e && e.data)}`,
+    );
+  }
+  assert.equal(down.ok, true, `down riuscito dopo riattestazione di B: ${JSON.stringify(down)}`);
+  assert.equal(down.host, 'host-already-stopped',
+    `seconda fase del down trova none dopo stop in prima fase: ${JSON.stringify(down)}`);
+  assert.ok(down.hostDetail && down.hostDetail.stopSent === true
+    && down.hostDetail.via === 'internal' && down.hostDetail.race === false,
+  `B fermato tramite internal host-stop del CLI: ${JSON.stringify(down.hostDetail)}`);
+
+  const ctxDopo = leggiContesto(w);
+  assert.ok(ctxDopo && ctxDopo.hostIdentity && ctxDopo.hostIdentity.pid === b.figlio.pid,
+    'host-context.json riattestato su B');
+  assert.ok(ctxDopo.reattest && ctxDopo.reattest.reattestedFrom
+    && ctxDopo.reattest.reattestedFrom.pid === a.figlio.pid
+    && ctxDopo.reattest.deathProof === 'absent'
+    && typeof ctxDopo.reattest.at === 'string',
+  `provenienza salvata in host-context.json: ${JSON.stringify(ctxDopo.reattest)}`);
+
+  const base = vlCellBaseDir(w.home, OWNER_INSTANCE_ID, 'CellaPre');
+  const tracciaPath = dirTracciaRiattestazione(base);
+  assert.equal(fs.existsSync(tracciaPath), true, 'traccia host-reattest-trace.jsonl presente');
+  const eventi = fs.readFileSync(tracciaPath, 'utf8').trim().split('\n').map((r) => JSON.parse(r));
+  const intenti = eventi.filter((e) => e.phase === 'intent');
+  const commessi = eventi.filter((e) => e.phase === 'committed' && e.event === 'host-identity-reattested');
+  assert.equal(intenti.length, 1, 'un evento intent in traccia');
+  assert.equal(commessi.length, 1, 'un evento committed di riattestazione in traccia');
+  assert.equal(commessi[0].attemptId, intenti[0].attemptId, 'intent e committed sullo stesso attemptId');
+  assert.equal(commessi[0].oldIdentity.pid, a.figlio.pid, 'oldIdentity.pid = A');
+  assert.equal(commessi[0].newIdentity.pid, b.figlio.pid, 'newIdentity.pid = B');
+  assert.ok(typeof commessi[0].at === 'string' && commessi[0].at.length > 0, 'timestamp presente in traccia');
+
+  const uscitaB = await Promise.race([b.uscito, new Promise((r) => setTimeout(() => r(null), 10000))]);
+  assert.ok(uscitaB, 'B è uscito dopo il down');
+  assert.equal(uscitaB.sig, null, 'B fermato via shutdown_ack del CLI, non ucciso da un segnale');
+  assert.equal(uscitaB.code, 0, 'B uscito pulito (exit 0)');
+  assert.equal(vivo(b.figlio.pid), false, 'B non è più vivo dopo il down');
+  assert.equal(statoVero(w).state, 'none', 'la root non è più live dopo il down');
 });
 
 test('VL vero: PID riusato o nascita diversa — expected con starttime diverso, il CLI rifiuta e l\'host vive', { skip: SALTA }, async (t) => {
@@ -553,11 +606,23 @@ test('VL vero: PID riusato o nascita diversa — expected con starttime diverso,
 
   // Il runtime è fail-closed PRIMA: il confronto kernel vs tuple registrata
   // dà «ignoto» e il down rifiuta senza inviare alcuno stop.
-  await assert.rejects(() => fleet.down('CellaPre'), (e) => e.status === 500
-    && e.fleetCode === 'HOST_STOP_FAILED'
-    && e.data && e.data.outcome === 'host-stop-failed'
-    && e.data.motivoIsolamento === 'ignoto',
-  'il down rifiuta: la nascita osservata non è quella registrata');
+  let esitoDown = null;
+  let errDown = null;
+  try {
+    esitoDown = await fleet.down('CellaPre');
+  } catch (e) {
+    errDown = e;
+  }
+  if (!errDown) {
+    assert.fail(`il down rifiuta: la nascita osservata non è quella registrata, ma down è riuscito: ${JSON.stringify(esitoDown)}`);
+  }
+  assert.ok(
+    errDown.status === 500
+      && errDown.fleetCode === 'HOST_STOP_FAILED'
+      && errDown.data && errDown.data.outcome === 'host-stop-failed'
+      && errDown.data.motivoIsolamento === 'ignoto',
+    `il down rifiuta: la nascita osservata non è quella registrata — ricevuto ${errDown.name} status=${errDown.status} fleetCode=${errDown.fleetCode} msg=${errDown.message} data=${JSON.stringify(errDown.data)}`,
+  );
   assert.equal(vivo(host.figlio.pid), true, 'host VIVO: zero stop');
 
   // E anche dove il runtime non guarda, il CLI VERO confronta l'intera tuple

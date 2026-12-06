@@ -1,4 +1,5 @@
 'use strict';
+require('./vl-tmpdir-guard.cjs'); // per-process TMPDIR guard (direct node --test runs)
 // Fixture condivisa del binario vl «attestato» per i test runtime del fleet.
 // La registrazione all'up interroga il binario PINNATO con `host status`:
 // perché il lancio sia dichiarato riuscito lo status deve portare un host

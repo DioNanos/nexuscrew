@@ -5,6 +5,7 @@ const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const childProcess = require('node:child_process');
 const { createLeaseManager } = require('../lib/fleet/cell-lease-server.js');
 const L = require('../lib/fleet/cell-lease.js');
 const { loadOrCreateVerifier, signProof } = require('../lib/fleet/lease-verifier.js');
@@ -1173,6 +1174,405 @@ test('attendiUscita: missing pre-stop starttime cannot prove exit', async () => 
     assert.equal(r2.motivo, 'starttime');
   } finally {
     try { if (mgr) mgr.close(); } catch (_) {}
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+function makeProcStatLine(pid, state, starttime) {
+  const zeros = Array(18).fill('0').join(' ');
+  return `${pid} (node) ${state} ${zeros} ${starttime} 0 0\n`;
+}
+
+test('attendiUscita (darwin): kill0 ESRCH proves exit via fast-path without invoking ps', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'celllease-darwin-esrch-'));
+  let mgr = null;
+  let killCalls = 0;
+  let psCalls = 0;
+  try {
+    mgr = createLeaseManager(
+      { home, log: () => {} },
+      {
+        platform: 'darwin',
+        kill0: () => {
+          killCalls += 1;
+          const err = new Error('No such process');
+          err.code = 'ESRCH';
+          throw err;
+        },
+        execPs: () => {
+          psCalls += 1;
+          return { status: 0, stdout: 'S Fri Nov 20 10:00:00 2026\n' };
+        },
+      },
+    );
+    await mgr.track('Dev');
+    mgr.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+
+    const res = await mgr.attendiUscita('Dev', {
+      launchId: '1111111111111111',
+      panePid: 43210,
+      starttime: Date.UTC(2026, 10, 20, 10, 0, 0) / 1000,
+    });
+    assert.equal(res.provato, true);
+    assert.equal(res.pid, 43210);
+    assert.equal(res.launchId, '1111111111111111');
+    assert.equal(killCalls, 1);
+    assert.equal(psCalls, 0, 'fast-path ESRCH must not invoke ps');
+  } finally {
+    try { if (mgr) mgr.close(); } catch (_) {}
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('attendiUscita (darwin): presente with different starttime proves PID reuse exit', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'celllease-darwin-reuse-'));
+  let mgr = null;
+  const oldStart = Date.UTC(2026, 10, 20, 10, 0, 0) / 1000;
+  let psCalls = 0;
+  try {
+    mgr = createLeaseManager(
+      { home, log: () => {} },
+      {
+        platform: 'darwin',
+        kill0: () => {},
+        execPs: () => {
+          psCalls += 1;
+          return { status: 0, stdout: 'S Fri Nov 20 10:05:00 2026\n' };
+        },
+      },
+    );
+    await mgr.track('Dev');
+    mgr.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+
+    const res = await mgr.attendiUscita('Dev', {
+      launchId: '1111111111111111',
+      panePid: 43211,
+      starttime: oldStart,
+    });
+    assert.equal(res.provato, true);
+    assert.equal(res.pid, 43211);
+    assert.equal(psCalls, 1);
+  } finally {
+    try { if (mgr) mgr.close(); } catch (_) {}
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('attendiUscita (darwin): zombie state (Z / Z+) is treated as terminated like Linux', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'celllease-darwin-zombie-'));
+  let mgr = null;
+  const sameStart = Date.UTC(2026, 10, 20, 10, 0, 0) / 1000;
+  try {
+    let psLine = 'Z Fri Nov 20 10:00:00 2026\n';
+    mgr = createLeaseManager(
+      { home, log: () => {} },
+      {
+        platform: 'darwin',
+        kill0: () => {},
+        execPs: () => ({ status: 0, stdout: psLine }),
+      },
+    );
+    await mgr.track('Dev');
+    mgr.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+
+    const rZ = await mgr.attendiUscita('Dev', {
+      launchId: '1111111111111111',
+      panePid: 43212,
+      starttime: sameStart,
+    });
+    assert.equal(rZ.provato, true);
+
+    psLine = 'Z+ Fri Nov 20 10:00:00 2026\n';
+    const rZPlus = await mgr.attendiUscita('Dev', {
+      launchId: '1111111111111111',
+      panePid: 43212,
+      starttime: sameStart,
+    });
+    assert.equal(rZPlus.provato, true);
+  } finally {
+    try { if (mgr) mgr.close(); } catch (_) {}
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('attendiUscita (darwin): indeterminate ps results never declare process terminated', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'celllease-darwin-indet-'));
+  const clock = { t: 10_000 };
+  let mgr = null;
+  const start = Date.UTC(2026, 10, 20, 10, 0, 0) / 1000;
+  try {
+    let mode = 'timeout';
+    mgr = createLeaseManager(
+      { home, log: () => {} },
+      {
+        platform: 'darwin',
+        now: () => clock.t,
+        setTimeout: (fn, ms) => { clock.t += ms; fn(); return 1; },
+        kill0: () => {
+          if (mode === 'empty-eperm') {
+            const err = new Error('Operation not permitted');
+            err.code = 'EPERM';
+            throw err;
+          }
+        },
+        execPs: () => {
+          if (mode === 'timeout') {
+            const err = new Error('ETIMEDOUT');
+            err.code = 'ETIMEDOUT';
+            return { status: null, stdout: '', signal: 'SIGTERM', error: err };
+          }
+          if (mode === 'malformed') {
+            return { status: 0, stdout: 'garbage output without date\n' };
+          }
+          return { status: 1, stdout: '' };
+        },
+      },
+    );
+    await mgr.track('Dev');
+    mgr.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+
+    for (const nextMode of ['timeout', 'malformed', 'empty-eperm']) {
+      mode = nextMode;
+      const res = await mgr.attendiUscita('Dev', {
+        launchId: '1111111111111111',
+        panePid: 43213,
+        starttime: start,
+        timeoutMs: 300,
+      });
+      assert.equal(res.provato, false, `mode ${nextMode} must never prove exit`);
+      assert.equal(res.motivo, 'scaduta');
+    }
+  } finally {
+    try { if (mgr) mgr.close(); } catch (_) {}
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('attendiUscita: poll interval is >= 100ms on darwin and 20ms on linux/android', async () => {
+  const start = Date.UTC(2026, 10, 20, 10, 0, 0) / 1000;
+
+  async function measurePolls(platform, { optsPollMs, seamsPollMs, timeoutMs = 350 } = {}) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), `celllease-poll-${platform}-`));
+    const clock = { t: 10_000 };
+    const delays = [];
+    let mgr = null;
+    try {
+      const fakeFs = {
+        ...fs,
+        existsSync: (p) => (p === '/proc/self/stat' ? true : fs.existsSync(p)),
+        readFileSync: (p, enc) => {
+          if (p === '/proc/43214/stat') return makeProcStatLine(43214, 'S', start);
+          return fs.readFileSync(p, enc);
+        },
+      };
+      mgr = createLeaseManager(
+        { home, log: () => {} },
+        {
+          platform,
+          fs: fakeFs,
+          pollMs: seamsPollMs,
+          now: () => clock.t,
+          setTimeout: (fn, ms) => {
+            delays.push(ms);
+            clock.t += ms;
+            fn();
+            return delays.length;
+          },
+          kill0: () => {},
+          execPs: () => ({ status: 0, stdout: 'S Fri Nov 20 10:00:00 2026\n' }),
+        },
+      );
+      await mgr.track('Dev');
+      mgr.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+      const res = await mgr.attendiUscita('Dev', {
+        launchId: '1111111111111111',
+        panePid: 43214,
+        starttime: start,
+        timeoutMs,
+        ...(optsPollMs !== undefined ? { pollMs: optsPollMs } : {}),
+      });
+      assert.equal(res.provato, false);
+      assert.equal(res.motivo, 'scaduta');
+      return delays;
+    } finally {
+      try { if (mgr) mgr.close(); } catch (_) {}
+      try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+    }
+  }
+
+  const darwinDefault = await measurePolls('darwin');
+  assert.ok(darwinDefault.length > 0);
+  assert.ok(darwinDefault.every((ms) => ms === 100), `expected 100ms on darwin, got ${JSON.stringify(darwinDefault)}`);
+
+  const darwinLowOpts = await measurePolls('darwin', { optsPollMs: 20, seamsPollMs: 10 });
+  assert.ok(darwinLowOpts.length > 0);
+  assert.ok(darwinLowOpts.every((ms) => ms >= 100 && ms === 100), `darwin must never drop below 100ms, got ${JSON.stringify(darwinLowOpts)}`);
+
+  const darwinCustomHigh = await measurePolls('darwin', { optsPollMs: 150, timeoutMs: 400 });
+  assert.ok(darwinCustomHigh.length > 0);
+  assert.ok(darwinCustomHigh.every((ms) => ms === 150), `expected 150ms on darwin, got ${JSON.stringify(darwinCustomHigh)}`);
+
+  const linuxDefault = await measurePolls('linux', { timeoutMs: 100 });
+  assert.ok(linuxDefault.length > 0);
+  assert.ok(linuxDefault.every((ms) => ms === 20), `expected 20ms on linux, got ${JSON.stringify(linuxDefault)}`);
+
+  const androidDefault = await measurePolls('android', { timeoutMs: 100 });
+  assert.ok(androidDefault.length > 0);
+  assert.ok(androidDefault.every((ms) => ms === 20), `expected 20ms on android, got ${JSON.stringify(androidDefault)}`);
+});
+
+test('attendiUscita (linux/android): procfs only, zero ps/sysctl calls, zombie terminated, ENOENT without procfs fail-closed', async () => {
+  const origExecFileSync = childProcess.execFileSync;
+  let execFileSyncCalls = 0;
+  childProcess.execFileSync = (...args) => {
+    execFileSyncCalls += 1;
+    return origExecFileSync(...args);
+  };
+  try {
+    for (const platform of ['linux', 'android']) {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), `celllease-inv-${platform}-`));
+      const clock = { t: 10_000 };
+      let mgr = null;
+      let seamPsCalls = 0;
+      let seamKillCalls = 0;
+      let procExists = true;
+      let statMode = 'zombie-Z';
+      let statReads = 0;
+      try {
+        const fakeFs = {
+          ...fs,
+          existsSync: (p) => (p === '/proc/self/stat' ? procExists : fs.existsSync(p)),
+          readFileSync: (p, enc) => {
+            if (p === '/proc/43215/stat') {
+              statReads += 1;
+              if (statMode === 'zombie-Z') return makeProcStatLine(43215, 'Z', 1000);
+              if (statMode === 'zombie-X') return makeProcStatLine(43215, 'X', 1000);
+              if (statMode === 'reuse') return makeProcStatLine(43215, 'S', 2000);
+              if (statMode === 'enoent') {
+                const err = new Error('No such file');
+                err.code = 'ENOENT';
+                throw err;
+              }
+            }
+            return fs.readFileSync(p, enc);
+          },
+        };
+        mgr = createLeaseManager(
+          { home, log: () => {} },
+          {
+            platform,
+            fs: fakeFs,
+            now: () => clock.t,
+            setTimeout: (fn, ms) => { clock.t += ms; fn(); return 1; },
+            kill0: () => { seamKillCalls += 1; },
+            execPs: () => { seamPsCalls += 1; return { status: 0, stdout: '' }; },
+          },
+        );
+        await mgr.track('Dev');
+        mgr.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+
+        statReads = 0;
+        statMode = 'zombie-Z';
+        const rZ = await mgr.attendiUscita('Dev', { launchId: '1111111111111111', panePid: 43215, starttime: 1000 });
+        assert.equal(rZ.provato, true, `${platform}: Z zombie must be terminated`);
+        assert.equal(statReads, 1, `${platform}: single /proc/<pid>/stat read per check`);
+
+        statMode = 'zombie-X';
+        const rX = await mgr.attendiUscita('Dev', { launchId: '1111111111111111', panePid: 43215, starttime: 1000 });
+        assert.equal(rX.provato, true, `${platform}: X dead state must be terminated`);
+
+        statMode = 'reuse';
+        const rReuse = await mgr.attendiUscita('Dev', { launchId: '1111111111111111', panePid: 43215, starttime: 1000 });
+        assert.equal(rReuse.provato, true, `${platform}: starttime change proves reuse`);
+
+        statMode = 'enoent';
+        procExists = true;
+        const rGone = await mgr.attendiUscita('Dev', { launchId: '1111111111111111', panePid: 43215, starttime: 1000 });
+        assert.equal(rGone.provato, true, `${platform}: ENOENT with procfs visible proves exit`);
+
+        // If procfs disappears mid-check (ENOENT without /proc/self/stat), fail closed.
+        let checks = 0;
+        fakeFs.existsSync = (p) => {
+          if (p !== '/proc/self/stat') return fs.existsSync(p);
+          checks += 1;
+          return checks === 1;
+        };
+        const rNoProc = await mgr.attendiUscita('Dev', {
+          launchId: '1111111111111111',
+          panePid: 43215,
+          starttime: 1000,
+          timeoutMs: 60,
+        });
+        assert.equal(rNoProc.provato, false, `${platform}: ENOENT without procfs must not declare dead`);
+        assert.equal(rNoProc.motivo, 'scaduta');
+
+        assert.equal(seamPsCalls, 0, `${platform} must never call execPs`);
+        assert.equal(seamKillCalls, 0, `${platform} must never call darwin kill0 seam`);
+      } finally {
+        try { if (mgr) mgr.close(); } catch (_) {}
+        try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+      }
+    }
+    assert.equal(execFileSyncCalls, 0, 'linux/android lease proof must never spawn ps/sysctl');
+  } finally {
+    childProcess.execFileSync = origExecFileSync;
+  }
+});
+
+test('attendiUscita: leggiIdentitaProc seam handles assente/presente/indeterminata and unsupported platform fails closed', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'celllease-seam-id-'));
+  const clock = { t: 10_000 };
+  let mgr = null;
+  let mgrUnsupported = null;
+  try {
+    let reply = { esito: 'indeterminata', nascita: null };
+    mgr = createLeaseManager(
+      { home, log: () => {} },
+      {
+        platform: 'darwin',
+        now: () => clock.t,
+        setTimeout: (fn, ms) => { clock.t += ms; fn(); return 1; },
+        leggiIdentitaProc: () => reply,
+      },
+    );
+    await mgr.track('Dev');
+    mgr.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+
+    const rIndet = await mgr.attendiUscita('Dev', {
+      launchId: '1111111111111111',
+      panePid: 43216,
+      starttime: 1000,
+      timeoutMs: 250,
+    });
+    assert.equal(rIndet.provato, false);
+    assert.equal(rIndet.motivo, 'scaduta');
+
+    reply = { esito: 'assente', nascita: null };
+    const rAbs = await mgr.attendiUscita('Dev', {
+      launchId: '1111111111111111',
+      panePid: 43216,
+      starttime: 1000,
+    });
+    assert.equal(rAbs.provato, true);
+
+    const homeUnsupported = path.join(home, 'u');
+    fs.mkdirSync(homeUnsupported, { mode: 0o700 });
+    mgrUnsupported = createLeaseManager(
+      { home: homeUnsupported, log: () => {} },
+      { platform: 'win32' },
+    );
+    await mgrUnsupported.track('Dev');
+    mgrUnsupported.armControl('Dev', { launchId: '1111111111111111', token: 'aa'.repeat(32) });
+    const rWin = await mgrUnsupported.attendiUscita('Dev', {
+      launchId: '1111111111111111',
+      panePid: 43216,
+      starttime: 1000,
+    });
+    assert.equal(rWin.provato, false);
+    assert.equal(rWin.motivo, 'proc');
+  } finally {
+    try { if (mgr) mgr.close(); } catch (_) {}
+    try { if (mgrUnsupported) mgrUnsupported.close(); } catch (_) {}
     try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {}
   }
 });

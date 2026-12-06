@@ -101,6 +101,20 @@ function baseRecord(home, bin) {
   });
 }
 
+// The host platform is read in a single place inside the module, so the
+// exception can be exercised without a phone: the value is replaced and restored
+// in a finally, never passed as a parameter. It stays replaced until the call is
+// over, because the module reads it again after every await.
+async function conPiattaforma(valore, fn) {
+  const desc = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: valore, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, 'platform', desc);
+  }
+}
+
 // --- identitaDaPeerIdentity: STRICT, solo verified con la tuple chiusa -----
 
 test('unit: identitaDaPeerIdentity accetta solo verified schema 1 completo', () => {
@@ -166,6 +180,83 @@ test('unit: up con peer verified — tuple persistita nel contesto, una sola son
   const letto = host.leggiContesto(stateDir);
   assert.ok(letto && !letto.errore, 'contesto leggibile');
   assert.deepEqual(letto.hostIdentity, identitaKernel());
+});
+
+// --- Android senza /proc/<pid>/ns/pid: la tuple porta il marcatore ------------
+
+test('unit: android: identitaDaPeerIdentity e registraIdentitaPeer accettano android-no-pidns e scrivono contesto v2 valido', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-peer-register-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stateDir = path.join(root, 'nuova', 'catena', 'ctx');
+  const peer = peerVerificato({ pidns: 'android-no-pidns' });
+  const attesa = { ...identitaKernel(), pidNamespaceInode: 'android-no-pidns' };
+  const sonde = [];
+  const esito = await conPiattaforma('android', () => host.registraIdentitaPeer({
+    bin: '/pin/vl', env: {}, root: '/root/vl', stateDir,
+    record: baseRecord(root, '/pin/vl'), profile: null, instanceId: ID,
+    spawnImpl: (b, args) => { sonde.push(args); return procEsito(statoLive(peer) + '\n', 0); },
+    attesaImpl: async () => {},
+  }));
+  assert.equal(esito.ok, true);
+  assert.deepEqual(esito.record.hostIdentity, attesa);
+  assert.equal(sonde.length, 1);
+  // dentro android: il contesto si rilegge valido e la tuple porta il marcatore
+  const dentro = await conPiattaforma('android', async () => {
+    const letto = host.leggiContesto(stateDir);
+    return {
+      errore: letto && letto.errore,
+      hostIdentity: letto && letto.hostIdentity,
+      tuple: host.tuplaAttesaDaRecord(letto),
+      registro: host.identitaDaPeerIdentity(peer, ID),
+    };
+  });
+  assert.equal(dentro.errore, undefined);
+  assert.deepEqual(dentro.hostIdentity, attesa);
+  assert.deepEqual(dentro.registro, attesa);
+  assert.equal(dentro.tuple, `4242:1000:1234:${BOOT}:android-no-pidns:4242:4242`);
+  // gli stessi byte sul disco, letti da linux e da macOS: la tuple non e' una prova
+  for (const piattaforma of ['linux', 'darwin']) {
+    const fuori = await conPiattaforma(piattaforma, () => {
+      const letto = host.leggiContesto(stateDir);
+      return { errore: letto && letto.errore, tuple: host.tuplaAttesaDaRecord(letto) };
+    });
+    assert.equal(fuori.errore, 'identita', piattaforma);
+    assert.equal(fuori.tuple, null, piattaforma);
+  }
+});
+
+test('unit: linux e darwin: validaHostIdentity e identitaDaPeerIdentity rifiutano android-no-pidns', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-peer-register-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const peer = peerVerificato({ pidns: 'android-no-pidns' });
+  const attesa = { ...identitaKernel(), pidNamespaceInode: 'android-no-pidns' };
+  for (const piattaforma of ['linux', 'darwin']) {
+    await conPiattaforma(piattaforma, () => {
+      assert.equal(host.validaHostIdentity(attesa), 'vita', piattaforma);
+      assert.equal(host.identitaDaPeerIdentity(peer, ID), null, piattaforma);
+      assert.equal(host.completaIdentita(baseRecord(root, '/pin/vl'), attesa), null, piattaforma);
+      assert.equal(host.tuplaAttesaDaRecord({ hostIdentity: attesa }), null, piattaforma);
+      // l'inode resta l'unica forma accettata, e la tuple esce solo da quella
+      assert.equal(host.validaHostIdentity(identitaKernel()), null, piattaforma);
+      assert.deepEqual(host.identitaDaPeerIdentity(peerVerificato(), ID), identitaKernel(), piattaforma);
+      // la marca di Darwin non entra qui: questo modulo legge solo gli inode
+      assert.equal(host.validaHostIdentity({ ...identitaKernel(), pidNamespaceInode: 'darwin-host' }), 'vita', piattaforma);
+    });
+    // un binario che la dichiara verificata non la registra: nessun contesto nasce
+    const stateDir = path.join(root, piattaforma);
+    let sonde = 0;
+    const esito = await conPiattaforma(piattaforma, () => host.registraIdentitaPeer({
+      bin: '/pin/vl', env: {}, root: '/root/vl', stateDir,
+      record: baseRecord(root, '/pin/vl'), profile: null, instanceId: ID,
+      spawnImpl: () => { sonde += 1; return procEsito(statoLive(peer) + '\n', 0); },
+      attesaImpl: async () => {},
+    }));
+    assert.equal(esito.ok, false, piattaforma);
+    assert.equal(esito.motivo, 'identita', piattaforma);
+    assert.equal(esito.stage, 'identity', piattaforma);
+    assert.equal(sonde, 1, piattaforma);
+    assert.equal(host.leggiContesto(stateDir), null, piattaforma);
+  }
 });
 
 test('unit: il profilo della TUI viaggia nella sonda di registrazione', async (t) => {

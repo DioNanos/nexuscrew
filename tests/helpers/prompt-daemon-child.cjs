@@ -1,6 +1,6 @@
 'use strict';
 // Demone (lease manager + runtime) in un processo distinto, per le prove di
-// restart end-to-end dello strato 2c. Ruolo A: apre la connessione iniziale del
+// restart end-to-end della consegna dei prompt. Ruolo A: apre la connessione iniziale del
 // supervisore. Ruolo B: parte DOPO la morte di A sullo stesso root (boot sul
 // root esistente, nessun runtime/osservatore precedente). Si pilota da stdin:
 //   status | quit    — risponde su stdout con una riga JSON.

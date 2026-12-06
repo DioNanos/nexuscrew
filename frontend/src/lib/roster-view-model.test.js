@@ -46,7 +46,7 @@ describe('cellRuntime: tre stati dagli hook + presenza dove il titolo non prova'
   const cella = { tmux: true, cell: 'Dev', engine: 'claude' };
   const att = (stato) => ({ attivita: { stato, ts: Date.now() } });
   // La riga VIVA porta anche la supervisione NC nel campo DEDICATO
-  // ncControl/ncControlLabel: dallo strato P3-2 l'etichetta RENDERIZZATA in
+  // ncControl/ncControlLabel: l'etichetta RENDERIZZATA in
   // card resta solo per «expired», e il codice viaggia comunque nel campo
   // ncControl (è il foglio a nominarla per esteso).
 

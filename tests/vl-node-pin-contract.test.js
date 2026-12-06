@@ -9,16 +9,16 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
 
 const radici = require('../lib/fleet/vl-roots.js');
 const pinLocale = require('../lib/fleet/vl-claim-pin-local.js');
 const nodo = require('../lib/fleet/vl-node-runtime.js');
 const W = require('./helpers/launch-world.js');
-
-function sha256(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
+const {
+  sha256,
+  costruisciManifestHost,
+  pinSistemaHost,
+} = require('./helpers/vl-host-pin.js');
 
 function radice(t, prefisso = 'nc-nodepin-') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), prefisso));
@@ -26,7 +26,10 @@ function radice(t, prefisso = 'nc-nodepin-') {
   return home;
 }
 
-const REALE = radici.MANIFEST;
+const REALE = costruisciManifestHost({
+  baseManifest: radici.MANIFEST,
+  platform: radici.piattaformaRuntime(),
+});
 
 function manifestoV1() {
   // Un v1 cosi' come distribuito dalle build precedenti.
@@ -92,6 +95,24 @@ test('manifest: il v2 reale prepara flock, helper e node runtime-qualified', (t)
   assert.equal(q.ok, true);
   assert.equal(st.size, fs.lstatSync(process.execPath).size);
   assert.equal(fs.readFileSync(r.node).length, fs.lstatSync(process.execPath).size);
+
+  // Controprova mordente sul confronto flock/helper: alterando hash o versione
+  // rispetto all'host reale, preparaPin deve rifiutare (nessun confronto vuoto).
+  const homeBadHash = radice(t, 'nc-nodepin-badhash-');
+  const badHash = radici.preparaPin(homeBadHash, {
+    ...REALE, flock: { ...REALE.flock, sha256: '0'.repeat(64) },
+  });
+  assert.equal(badHash.ok, false);
+  assert.equal(badHash.code, 'PIN_MISMATCH');
+  assert.equal(badHash.component, 'flock');
+
+  const homeBadVer = radice(t, 'nc-nodepin-badver-');
+  const badVer = radici.preparaPin(homeBadVer, {
+    ...REALE, flock: { ...REALE.flock, version: '0.0.0' },
+  });
+  assert.equal(badVer.ok, false);
+  assert.equal(badVer.code, 'PIN_VERSION');
+  assert.equal(badVer.component, 'flock');
 });
 
 test('manifest: il rifiuto v1 arriva prima del ramo piattaforma/locale', (t) => {
@@ -248,6 +269,13 @@ test('locale: il v1 non si riscrive e resta byte-invariato dopo l\'uso', (t) => 
 test('seam: cfg.vlClaimPinManifest non altera il manifest effettivo', async (t) => {
   const d = W.scriviMondo({ famiglia: 'vl' });
   t.after(() => W.pulisci(d));
+  // Provisiona il pin locale dell'host in d.home: su un host il cui /usr/bin/flock
+  // differisce dal manifest congelato, il ripiego locale v2 del prodotto risolve
+  // la claim SOLO se il garbage v1 in cfg.vlClaimPinManifest viene ignorato
+  // (un manifest v1 rifiuta manifest-version PRIMA del ripiego locale).
+  if (process.platform === 'linux' && fs.existsSync(radici.MANIFEST.flock.source)) {
+    scriviPin(d.home, pinSistemaHost());
+  }
   const { runtime } = W.apriRuntime(d, {
     cfg: { vlClaimPinManifest: { v: 1, platform: 'android-arm64', flock: {}, node: {}, helper: {} } },
   });
@@ -284,19 +312,19 @@ test('claim: riserva e rilascio reali sotto flock con il runtime effettivo', asy
   const home = radice(t, 'nc-nodepin-c-');
   const root = radici.radiceServer(home, 'istanza-test', 'cella-test');
   assert.ok(root);
-  const r1 = await radici.riserva({ home, root, launchId: 'a'.repeat(16), ownerInstanceId: 'istanza-test', cellId: 'cella-test', budgetMs: 8000 });
+  const r1 = await radici.riserva({ home, root, manifest: REALE, launchId: 'a'.repeat(16), ownerInstanceId: 'istanza-test', cellId: 'cella-test', budgetMs: 8000 });
   assert.equal(r1.ok, true, JSON.stringify(r1));
   assert.equal(r1.outcome, 'claimed');
-  const r2 = await radici.ispeziona({ home, root, launchId: '0'.repeat(16), ownerInstanceId: 'istanza-test', cellId: 'cella-test', budgetMs: 8000 });
+  const r2 = await radici.ispeziona({ home, root, manifest: REALE, launchId: '0'.repeat(16), ownerInstanceId: 'istanza-test', cellId: 'cella-test', budgetMs: 8000 });
   assert.equal(r2.ok, true, JSON.stringify(r2));
-  const r3 = await radici.rilascia({ home, root, launchId: 'a'.repeat(16), ownerInstanceId: 'istanza-test', cellId: 'cella-test', budgetMs: 8000 });
+  const r3 = await radici.rilascia({ home, root, manifest: REALE, launchId: 'a'.repeat(16), ownerInstanceId: 'istanza-test', cellId: 'cella-test', budgetMs: 8000 });
   assert.equal(r3.ok, true, JSON.stringify(r3));
 });
 
 test('claim: il rilascio senza identita\' esatta non tocca la claim', async (t) => {
   const home = radice(t, 'nc-nodepin-id-');
   const root = radici.radiceServer(home, 'istanza-id', 'cella-id');
-  const comuni = { home, root, ownerInstanceId: 'istanza-id', cellId: 'cella-id', budgetMs: 8000 };
+  const comuni = { home, root, manifest: REALE, ownerInstanceId: 'istanza-id', cellId: 'cella-id', budgetMs: 8000 };
   const r1 = await radici.riserva({ ...comuni, launchId: 'c'.repeat(16) });
   assert.equal(r1.ok, true, JSON.stringify(r1));
   const sbagliata = await radici.rilascia({ ...comuni, launchId: 'd'.repeat(16) });
@@ -319,6 +347,7 @@ test('claim: la claim di un\'istanza si rilascia da un processo con altro runtim
     const script = `
       const radici = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'fleet', 'vl-roots.js'))});
       radici.riserva({ home: ${JSON.stringify(home)}, root: ${JSON.stringify(root)},
+        manifest: ${JSON.stringify(REALE)},
         launchId: ${JSON.stringify('b'.repeat(16))}, ownerInstanceId: 'istanza-cross',
         cellId: 'cella-cross', budgetMs: 8000 }).then((r) => {
         process.stdout.write(JSON.stringify({ ok: r.ok, outcome: r.outcome }));
@@ -331,7 +360,7 @@ test('claim: la claim di un\'istanza si rilascia da un processo con altro runtim
   });
   assert.equal(figlio.ok, true, JSON.stringify(figlio));
   assert.equal(figlio.outcome, 'claimed');
-  const r = await radici.rilascia({ home, root, launchId: 'b'.repeat(16), ownerInstanceId: 'istanza-cross', cellId: 'cella-cross', budgetMs: 8000 });
+  const r = await radici.rilascia({ home, root, manifest: REALE, launchId: 'b'.repeat(16), ownerInstanceId: 'istanza-cross', cellId: 'cella-cross', budgetMs: 8000 });
   assert.equal(r.ok, true, JSON.stringify(r));
 });
 
@@ -384,6 +413,7 @@ test('claim: la claim attraversa due runtime distinti con identita\' e barriere 
   // barriera di identita' rifiuta il rilascio sbagliato, poi rilascia giusto.
   const comuniA = {
     home, root: radici.radiceServer(home, 'istanza-2rt-a', 'cella-2rt-a'),
+    manifest: REALE,
     ownerInstanceId: 'istanza-2rt-a', cellId: 'cella-2rt-a', budgetMs: 8000,
   };
   const riservaAltro = await figlioClaim(altro, 'riserva', { ...comuniA, launchId: 'e'.repeat(16) });
@@ -400,6 +430,7 @@ test('claim: la claim attraversa due runtime distinti con identita\' e barriere 
   // Direzione B: il runner riserva, il runtime diverso ispeziona e rilascia.
   const comuniB = {
     home, root: radici.radiceServer(home, 'istanza-2rt-b', 'cella-2rt-b'),
+    manifest: REALE,
     ownerInstanceId: 'istanza-2rt-b', cellId: 'cella-2rt-b', budgetMs: 8000,
   };
   const riservaQui = await radici.riserva({ ...comuniB, launchId: 'a'.repeat(16) });

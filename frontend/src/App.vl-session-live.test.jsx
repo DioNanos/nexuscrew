@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   renameDeck: vi.fn(), deleteDeck: vi.fn(), getRouteConfig: vi.fn(), getRouteTopology: vi.fn(),
   getNodes: vi.fn(), getTopology: vi.fn(), getNodeAliases: vi.fn(), getRouteSessions: vi.fn(),
   getVlNodes: vi.fn(), refreshFleetRoute: vi.fn(), subscribeFleetRoute: vi.fn(), readFleetRoute: vi.fn(),
-  getVlNodeEvents: vi.fn(),
+  getVlNodeEvents: vi.fn(), sendVlNodeCommand: vi.fn(),
 }));
 
 vi.mock('./lib/api.js', () => ({
@@ -33,7 +33,7 @@ vi.mock('./lib/api.js', () => ({
   getRouteTopology: mocks.getRouteTopology, getNodes: mocks.getNodes,
   getTopology: mocks.getTopology, getNodeAliases: mocks.getNodeAliases,
   getRouteSessions: mocks.getRouteSessions, getVlNodes: mocks.getVlNodes,
-  getVlNodeEvents: mocks.getVlNodeEvents,
+  getVlNodeEvents: mocks.getVlNodeEvents, sendVlNodeCommand: mocks.sendVlNodeCommand,
 }));
 vi.mock('./lib/fleet-poll.js', () => ({
   subscribeFleetRoute: mocks.subscribeFleetRoute, readFleetRoute: mocks.readFleetRoute,

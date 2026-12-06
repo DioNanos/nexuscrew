@@ -19,7 +19,9 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { atomicWrite } = require('../lib/fleet/definitions.js');
 const { createBuiltinFleet } = require('../lib/fleet/builtin.js');
-const { vlCellBaseDir } = require('../lib/fleet/managed.js');
+const {
+  vlCellBaseDir, vlCellSocketFit, setVlSocketRefusalExceptionForTestsOnly,
+} = require('../lib/fleet/managed.js');
 const host = require('../lib/fleet/vl-host-stop.js');
 const {
   OWNER_INSTANCE_ID, STATO_HOST_ATTESTATO, IDENTITA_ATTESTATA,
@@ -41,6 +43,22 @@ function procEsito(output, code) {
   });
   return p;
 }
+
+// The host platform is read in a single place inside the module, so the
+// exception can be exercised without a phone: the value is replaced and restored
+// in a finally, never passed as a parameter. It stays replaced until the call is
+// over, because the module reads it again after every await.
+async function conPiattaforma(valore, fn) {
+  const desc = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: valore, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, 'platform', desc);
+  }
+}
+
+const STATO_CAPS_ANDROID = '{"state":"none","capabilities":["host_stop_v1","host_peer_identity_v1","host_stop_expected_v1","host_peer_identity_android_v1"],"peer_identity_support":"supported"}';
 
 test('unit: entrambe le capacità e support dichiarati — ok, host assente', async () => {
   const esito = await host.verificaCapacitaPeerStop({
@@ -103,6 +121,64 @@ test('unit: manca host_peer_identity_v1 — rifiuto capacita', async () => {
   assert.equal(esito.motivo, 'capacita');
 });
 
+test('unit: android: verificaCapacitaPeerStop richiede host_peer_identity_android_v1', async () => {
+  // Le tre capacità di Linux, da sole, su Android non bastano: il rifiuto arriva
+  // in preflight, prima che nasca qualunque cosa.
+  const tre = await conPiattaforma('android', () => host.verificaCapacitaPeerStop({
+    bin: '/pin/vl', env: {}, root: '/root/vl',
+    spawnImpl: () => procEsito(STATO_CAPS + '\n', 0),
+  }));
+  assert.equal(tre.ok, false);
+  assert.equal(tre.motivo, 'capacita');
+  // Le due di prima si chiedono sempre, anche con quella di Android dichiarata.
+  const senzaStopAtteso = await conPiattaforma('android', () => host.verificaCapacitaPeerStop({
+    bin: '/pin/vl', env: {}, root: '/root/vl',
+    spawnImpl: () => procEsito(JSON.stringify({
+      state: 'none',
+      capabilities: ['host_stop_v1', 'host_peer_identity_v1', 'host_peer_identity_android_v1'],
+      peer_identity_support: 'supported',
+    }) + '\n', 0),
+  }));
+  assert.equal(senzaStopAtteso.ok, false);
+  assert.equal(senzaStopAtteso.motivo, 'capacita');
+  // Con le quattro il preflight passa.
+  const quattro = await conPiattaforma('android', () => host.verificaCapacitaPeerStop({
+    bin: '/pin/vl', env: {}, root: '/root/vl',
+    spawnImpl: () => procEsito(STATO_CAPS_ANDROID + '\n', 0),
+  }));
+  assert.equal(quattro.ok, true);
+  assert.equal(quattro.stato.state, 'none');
+});
+
+test('unit: linux: verificaCapacitaPeerStop non richiede host_peer_identity_android_v1', async () => {
+  for (const piattaforma of ['linux', 'darwin']) {
+    // Le tre capacità classiche passano come prima.
+    const esito = await conPiattaforma(piattaforma, () => host.verificaCapacitaPeerStop({
+      bin: '/pin/vl', env: {}, root: '/root/vl',
+      spawnImpl: () => procEsito(STATO_CAPS + '\n', 0),
+    }));
+    assert.equal(esito.ok, true, piattaforma);
+    assert.equal(esito.stato.state, 'none', piattaforma);
+    // Quella di Android, dichiarata fuori da Android, non si chiede e non pesa.
+    const conAndroid = await conPiattaforma(piattaforma, () => host.verificaCapacitaPeerStop({
+      bin: '/pin/vl', env: {}, root: '/root/vl',
+      spawnImpl: () => procEsito(STATO_CAPS_ANDROID + '\n', 0),
+    }));
+    assert.equal(conAndroid.ok, true, piattaforma);
+    // E al posto di una delle tre non vale.
+    const alPosto = await conPiattaforma(piattaforma, () => host.verificaCapacitaPeerStop({
+      bin: '/pin/vl', env: {}, root: '/root/vl',
+      spawnImpl: () => procEsito(JSON.stringify({
+        state: 'none',
+        capabilities: ['host_stop_v1', 'host_peer_identity_v1', 'host_peer_identity_android_v1'],
+        peer_identity_support: 'supported',
+      }) + '\n', 0),
+    }));
+    assert.equal(alPosto.ok, false, piattaforma);
+    assert.equal(alPosto.motivo, 'capacita', piattaforma);
+  }
+});
+
 test('unit: uscita senza JSON leggibile o rc non zero — rifiuto probe', async () => {
   const senzaJson = await host.verificaCapacitaPeerStop({
     bin: '/pin/vl', env: {}, root: '/root/vl',
@@ -140,9 +216,11 @@ exit 0
 `;
 }
 
-function mondo(t, { caps, owner } = {}) {
+function mondo(t, { caps, owner, nomeHome } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-preflight-'));
-  const home = path.join(root, 'home');
+  // `nomeHome`: le prove del socket di controllo chiedono una home più lunga
+  // di `home` (v. in fondo al file). Le altre la lasciano com'è.
+  const home = path.join(root, nomeHome || 'home');
   // Explicit home mode: keep the fixture umask-independent (the product
   // rejects group-writable ancestors of the vl root / broker runtime dir).
   fs.mkdirSync(home, { recursive: true, mode: 0o755 });
@@ -608,4 +686,56 @@ test('runtime reale: owner risolto da FUNZIONE — up ok e UN solo valore ovunqu
     path.join(vlCellBaseDir(w.home, OWNER_INSTANCE_ID, 'CellaPre'), 'host-context.json'), 'utf8'));
   assert.equal(ctx.version, 2);
   assert.deepEqual(ctx.hostIdentity, IDENTITA_ATTESTATA, 'la tuple attestata e del peer host, non di un nodeId');
+});
+
+// --- Socket di controllo che non entra in sun_path --------------------------
+// Una home dove il socket non entra nemmeno col nome corto della cartella:
+// l'up e' RIFIUTATO in preflight, prima di claim, contesto, broker e
+// new-session — zero effetti — con la causa chiusa e i byte misurati, invece
+// di un lancio che muore dopo la sessione su un host che vl non puo' aprire.
+// L'eccezione per i test la inietta il costruttore dei test con
+// setVlSocketRefusalExceptionForTestsOnly, mai l'ambiente: il primo test la
+// toglie (l'harness ne ha messa una in questo processo), il secondo la mette.
+
+test('runtime reale: socket non entrante nemmeno col nome corto — up RIFIUTATO in preflight, zero effetti', async (t) => {
+  // Dodici caratteri in piu' di `home`: sotto qualsiasi TMPDIR la home e' di
+  // almeno 37 byte, oltre i 35 che il solo hash tollera.
+  const w = mondo(t, { caps: true, nomeHome: 'h'.repeat(12) });
+  const fit = vlCellSocketFit(w.home, OWNER_INSTANCE_ID, 'CellaPre');
+  assert.equal(fit.ok, false, 'precondizione: con questa home il socket non entra nemmeno col solo hash');
+  // Come nel demone: nessuna eccezione. In coda si rimette quella dell'harness.
+  const eccezionePrima = setVlSocketRefusalExceptionForTestsOnly(null);
+  t.after(() => setVlSocketRefusalExceptionForTestsOnly(eccezionePrima));
+  const fleet = await w.fleet();
+  await assert.rejects(fleet.up('CellaPre'), (e) => {
+    assert.equal(e.fleetCode, 'VL_SOCKET_PATH_TOO_LONG', 'cause enum stabile');
+    assert.equal(e.fleetPhase, 'preflight', 'prima di claim, contesto, broker e new-session');
+    assert.equal(e.status, 500);
+    assert.deepEqual(e.data, { bytes: fit.bytes, limit: fit.limit }, 'i byte misurati e il limite: numeri, nient\'altro');
+    assert.match(e.message, /socket di controllo vl della cella CellaPre/);
+    return true;
+  });
+  assert.equal(w.tickets.length, 0, 'zero payload broker: nessuno spawn deliberato');
+  assert.equal(fs.readFileSync(w.statoPath, 'utf8').trim(), '', 'zero new-session');
+  assert.equal(nessunContesto(w.home), null, 'nessun contesto scritto');
+  assert.ok(!fs.existsSync(path.join(w.home, '.nexuscrew', 'vl-cells')),
+    'nessuna cartella della cella per un lancio non iniziato');
+});
+
+test('runtime reale: la stessa home con l\'eccezione iniettata dal costruttore dei test — il rifiuto si spegne, la cartella e\' il solo hash e l\'up arriva in fondo', async (t) => {
+  // L'eccezione la mette il test, con una chiamata: era quella dell'harness, in coda si rimette.
+  const eccezionePrima = setVlSocketRefusalExceptionForTestsOnly(() => true);
+  t.after(() => setVlSocketRefusalExceptionForTestsOnly(eccezionePrima));
+  const w = mondo(t, { caps: true, nomeHome: 'h'.repeat(12) });
+  assert.equal(vlCellSocketFit(w.home, OWNER_INSTANCE_ID, 'CellaPre').ok, false, 'la stessa home del rifiuto');
+  const fleet = await w.fleet();
+  const res = await fleet.up('CellaPre');
+  assert.equal(res.ok, true, 'con l\'eccezione iniettata il preflight non rifiuta');
+  assert.equal(w.tickets.length, 1);
+  // La cartella della cella, col solo hash, e' quella da cui i lettori
+  // riprendono il contesto del lancio.
+  const base = w.base();
+  assert.match(path.basename(base), /^[a-f0-9]{10}$/, 'la cartella della cella e il solo hash');
+  const ctx = JSON.parse(fs.readFileSync(path.join(base, 'host-context.json'), 'utf8'));
+  assert.equal(ctx.version, 2);
 });

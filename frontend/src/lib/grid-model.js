@@ -635,7 +635,7 @@ export function normalize(raw) {
 // Merge remoto ⊕ delta locale per il poll con finestra sporca.
 // Ciclo 1, senza base a tre vie: il remoto dà la struttura (colonne e tile che
 // esistono ancora), per le sessioni condivise vince la geometria LOCALE
-// (ultima modifica dell'utente, decisione D2), le tile presenti solo in locale
+// (ultima modifica dell'utente), le tile presenti solo in locale
 // sono il delta e vengono aggiunte in coda con addTileSmart.
 export function mergeRemoteWithLocal(remote, local) {
   let out = normalize(remote);

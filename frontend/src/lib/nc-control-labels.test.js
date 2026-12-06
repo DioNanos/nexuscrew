@@ -5,7 +5,7 @@ import { cellRuntime } from './roster-view-model.js';
 // Strato R0c lato PWA: la riga della cella presenta lo stato onesto della
 // supervisione NC (campo ncControl del /status). Il campo ASSENTE (vecchio
 // server) non diventa mai «senza supervisione»: resta non verificabile.
-// Dallo strato P3-2 l'etichetta RENDERIZZATA in card resta solo per «expired»
+// L'etichetta RENDERIZZATA in card resta solo per «expired»
 // (l'unico che chiede un intervento); per tutto il resto il FOGLIO nomina il
 // codice per esteso (PowerSheet.test.jsx), e le prove di rendering della card
 // vivono in NcControlRow.test.jsx.

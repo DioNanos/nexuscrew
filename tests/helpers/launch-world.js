@@ -1,4 +1,5 @@
 'use strict';
+require('./vl-tmpdir-guard.cjs'); // per-process TMPDIR guard (direct node --test runs)
 // Mondo finto e isolato per i test del giornale dei lanci (fasi del record
 // launch-targets). Tutto vive in una directory temporanea: HOME, file di NC,
 // socket e «tmux» sono finti. Nessun tmux reale, nessun servizio NC vivo.

@@ -3,7 +3,7 @@
 const { piano } = require('./helpers/phase-plan.js');
 const { verificaContrattoUi } = require('./helpers/ui-power-i18n.js');
 
-// Host recovery budget partitioning, DM-11/DM-12 caps, passive surface guards, and diagnostics tests (9.1 - 9.7b).
+// Host recovery budget partitioning, phase limits, passive surface guards, and diagnostics tests (9.1 - 9.7b).
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -1059,7 +1059,7 @@ test('9.3 clock finto fermo su recover rispetta il cap finito di iterazioni senz
         assert.equal(out3 && out3.ok, true, `9.3(B=${budget}/${caso}): con la riserva il CLI parte`);
         assert.equal(concessi.length, 1, `9.3(B=${budget}/${caso}): argomenti concessi al CLI osservati`);
         assert.equal(concessi[0] && concessi[0].deadlineAt, deadline, `9.3(B=${budget}/${caso}): il CLI riceve la stessa deadline`);
-        // Limite effettivamente concesso (DM-11): min(saldo+credito della fase,
+        // Limite effettivamente concesso: min(saldo+credito della fase,
         // residuo reale meno M e riserve delle fasi future). Qui il clock e'
         // fermo, nessuna fase ha consumato o saltato e non c'e' credito: il
         // saldo e' il cap di P3 e le fasi future attive sono P4..P9 (6 x 50).
@@ -1514,8 +1514,8 @@ test('9.6 controllo rollbackReadiness applica budget 30000 ms 60/40 fermando il 
   // Con un budget ridotto si osserva che il rollback attraversa davvero il
   // tempo 3 (seam dichiarato) e che l'up NON attende il default di 30 s. Questo
   // NON e' la misura del tetto di 1 s del rollback ne' del 60/40: l'intervallo
-  // comprende l'intera up e il tetto del rollback si prova al gate degli
-  // strati 8-9, dove vive tests/fleet-readiness-rollback.test.js.
+  // comprende l'intera up e il tetto del rollback è provato in
+  // tests/fleet-readiness-rollback.test.js.
   {
     let tempo3OsservatoAMs = null;
     const t0Totale = Date.now();

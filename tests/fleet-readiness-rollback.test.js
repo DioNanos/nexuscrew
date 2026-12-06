@@ -886,7 +886,7 @@ test('attestazione finale con canale MORTO dopo il kill: killed-not-attested, un
     'la has-session finale è rimasta SENZA risposta: l\'ha scaduta il timer');
   assert.deepEqual(w2.sessioniVive(), [], 'la sessione era già stata uccisa sul canale posseduto');
 
-  // Controprova D1 n.2 (mutante «promuovi l\'uscita a completo»): uscita
+  // Controprova: uscita
   // PROVATA ma assenza finale non attestabile con il contesto DICHIARABILE
   // (persistenza ritentata) — la sola uscita NON chiude host/claim/commit.
   const w3 = mondo(t, { readinessRollbackMs: 20000 });
@@ -1348,7 +1348,7 @@ test('i18n: cell-terminal-readiness-rollback presente in it, en, es', async () =
   }
 });
 
-// R5 giro 2 — la CALLBACK di attestazione consegnata al modulo di stop deve
+// La callback di attestazione consegnata al modulo di stop deve
 // portare il residuo della fase come le letture dirette: il taglio esterno
 // (Promise.race) chiude l'attesa del chiamante, non la richiesta gia' partita
 // col default di cinque secondi. Qui si osserva il timeout della richiesta vera

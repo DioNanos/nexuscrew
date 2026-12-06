@@ -6,9 +6,9 @@ import { fleetDefinitions, fleetStatus } from '../lib/api.js';
 import { setLang, t } from '../lib/i18n.js';
 
 // Rendering REALE della riga «Controllo NC» nel FOGLIO della cella, per le
-// due prove di supervisione migrate al disegno S5: in card resta solo
+// due prove di supervisione: in card resta solo
 // «expired», l'etichetta intera vive qui. Il file node
-// tests/control-supervision-probe.test.js (rev.3) prova modello e testi
+// tests/control-supervision-probe.test.js prova modello e testi
 // it/en/es e richiama questo file per il rendering; qui si monta il foglio
 // vero e si legge il testo renderizzato, lo stesso che vede chi lo apre.
 
@@ -32,7 +32,7 @@ async function testoSezione() {
   return titolo.closest('div').textContent;
 }
 
-describe('PowerSheet: supervisione NC nel foglio (S5) — CP05/CP07', () => {
+describe('PowerSheet: supervisione NC nel foglio', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fleetStatus.mockResolvedValue({ provider: 'builtin', capabilities: [], engines: [] });

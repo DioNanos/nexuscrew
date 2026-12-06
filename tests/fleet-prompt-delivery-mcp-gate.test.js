@@ -48,7 +48,7 @@ function seams({ captures, pasteOk = true, enterOk = true } = {}) {
   function EnterKo() { return new Error('enter ko'); }
 }
 
-test('MCP ready subito: consegna submitted con mcp ready (contratto P3 del Gate B)', async () => {
+test('MCP ready subito: consegna submitted con mcp ready', async () => {
   const s = seams({ captures: ['❯'] });
   const result = await deliverBootstrapPrompt({
     tmuxBin: 'tmux', session: 'sess', prompt: 'bootstrap', client: 'claude',

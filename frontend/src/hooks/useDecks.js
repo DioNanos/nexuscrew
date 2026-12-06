@@ -462,7 +462,7 @@ export function useDecks(token, current, layout, setLayout, remoteOwners = [], n
       // era codice morto (confrontava `d.id === targetId`, ma sull'autosave
       // targetId è undefined). Rebase: il record remoto (revisione nuova) diventa
       // la base, il layout LOCALE della finestra resta la modifica dell'utente
-      // (vince lei, decisione D2) e si ritenta UNA volta sola.
+      // (vince la modifica locale) e si ritenta UNA volta sola.
       if (allowRebase && e.status === 409 && e.data && e.data.current) {
         const conflicted = recordsRef.current.find((d) => d.id === wanted);
         if (conflicted) {

@@ -269,3 +269,40 @@ test('edit-model: livelli non conformi -> 400, nessun livello inventato', async 
   const m = letto(w).models.find((mm) => mm.id === 'm1');
   assert.equal(Object.hasOwn(m, 'effortLevels'), false, 'nessun livello finisce nel file');
 });
+
+test('edit-model: defaultEffortLevel e autoCompactTokenLimit — persistenza, rifiuto atomico e cancellazione con null', async (t) => {
+  const w = mondo(t);
+  const fleet = await fleetDi(w);
+  await fleet.defineModel({ id: 'm-cat', engine: PROFILO, effortLevels: ['low', 'medium', 'xhigh'] });
+
+  await fleet.editModel('m-cat', PROFILO, { defaultEffortLevel: 'medium', autoCompactTokenLimit: 96000 });
+  let m = letto(w).models.find((mm) => mm.id === 'm-cat');
+  assert.equal(m.defaultEffortLevel, 'medium');
+  assert.equal(m.autoCompactTokenLimit, 96000);
+
+  // Rifiuto atomico: cambiare effortLevels lasciando il default fuori lista (anche insieme a un altro campo valido)
+  // non deve scrivere nulla su disco.
+  const primaRaw = fs.readFileSync(w.defsPath, 'utf8');
+  await assert.rejects(
+    () => fleet.editModel('m-cat', PROFILO, { effortLevels: ['low', 'high'], autoCompactTokenLimit: 64000 }),
+    (e) => e.status === 400,
+  );
+  assert.equal(fs.readFileSync(w.defsPath, 'utf8'), primaRaw, 'nessuna scrittura parziale sul rifiuto');
+  await assert.rejects(() => fleet.editModel('m-cat', PROFILO, { defaultEffortLevel: 'high' }), (e) => e.status === 400);
+  await assert.rejects(() => fleet.editModel('m-cat', PROFILO, { effortLevels: null }), (e) => e.status === 400);
+  await assert.rejects(() => fleet.editModel('m-cat', PROFILO, { effortLevels: ['__proto__'] }), (e) => e.status === 400);
+  assert.equal(fs.readFileSync(w.defsPath, 'utf8'), primaRaw, 'stato su disco intatto dopo tutti i rifiuti');
+
+  // Livelli custom validi come token restano ammessi da editModel (compatibilita' storica).
+  await fleet.editModel('m-cat', PROFILO, { effortLevels: ['custom-level', 'constructor'], defaultEffortLevel: 'custom-level' });
+  m = letto(w).models.find((mm) => mm.id === 'm-cat');
+  assert.deepEqual(m.effortLevels, ['custom-level', 'constructor']);
+  assert.equal(m.defaultEffortLevel, 'custom-level');
+
+  // Cancellazione con null di entrambi i campi.
+  await fleet.editModel('m-cat', PROFILO, { defaultEffortLevel: null, autoCompactTokenLimit: null });
+  m = letto(w).models.find((mm) => mm.id === 'm-cat');
+  assert.equal(Object.hasOwn(m, 'defaultEffortLevel'), false);
+  assert.equal(Object.hasOwn(m, 'autoCompactTokenLimit'), false);
+  assert.deepEqual(m.effortLevels, ['custom-level', 'constructor']);
+});

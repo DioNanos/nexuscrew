@@ -69,7 +69,7 @@ test('healthDot maps health to a dot class and preserves the desktop/mobile pass
   const { healthDot } = await model();
   assert.equal(healthDot(null), null);
   assert.equal(healthDot(undefined), null);
-  // Contratto cambiato con lo strato C0 della vista VL, e vale per tutti i
+  // La vista VL usa lo stesso contratto di tutti i
   // consumer: un oggetto senza `status` e' «nessuna affermazione», non un
   // avviso. Un pallino acceso su un dato che nessuno ha dichiarato sarebbe
   // una diagnosi nostra. Gli stati DICHIARATI e diversi da healthy restano

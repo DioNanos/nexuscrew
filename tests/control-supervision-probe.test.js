@@ -40,7 +40,7 @@ test('CP04 lettura sessioni fallita non attesta inactive',async t=>{
  assert.equal((await w.cell()).ncControl,'unverifiable','sessione non letta, non assente attestata');
 });
 test('CP05 server vecchio ha una presentazione visibile non verificabile in tre lingue',async()=>{
- // rev.3 (disegno S5): l'etichetta NC NON vive piu' nella riga — in card
+ // L'etichetta NC è nel foglio della cella. In card
  // resta solo «expired», ogni altro esito vive nel FOGLIO della cella
  // (PowerSheet), che nomina il controllo per esteso sulla riga
  // «Controllo NC». Un server vecchio (nessun campo ncControl) non puo'
@@ -49,7 +49,7 @@ test('CP05 server vecchio ha una presentazione visibile non verificabile in tre 
  // verificabile. Il rendering REALE di quella riga del foglio e' provato,
  // col nome di questa CP, in
  // frontend/src/components/PowerSheet.nc-supervision.test.jsx.
- // rev.2 conservata verbatim in tests/frozen/control-supervision-probe.r2.frozen.js.
+
  const {cellRuntime,buildLocalRoster,ncControlCode}=await import('../frontend/src/lib/roster-view-model.js');
  const {setLang,t}=await import('../frontend/src/lib/i18n.js');
  // i18n seleziona la lingua da localStorage: in node non c'e', quindi il test
@@ -94,13 +94,13 @@ test('CP06 cella preserved da nodo down non presenta controllo corrente attestat
  const {rawItems}=buildRemoteRoster({route:['peer'],status:'down',fleetState:'stale',sessionsAvailable:false,cells:[c],sessions:[]},{getItem:()=>null});
  assert.equal(rawItems[0].live,false,'controllo positivo preserved');
  assert.ok(!rawItems[0].subtitle.includes(t('nc-control-attested')),'non attestato corrente da nodo down');
- // rev.2: la garanzia segue l'innesto nuovo — neanche il campo dedicato puo'
+ // Neanche il campo dedicato può
  // prestare un'attestazione corrente a una riga conservata.
  assert.equal(rawItems[0].ncControl,'unverifiable','dato conservato degradato');
  assert.notEqual(rawItems[0].ncControlLabel,t('nc-control-attested'),'nessuna etichetta corrente da nodo down');
 });
 test('CP07 sola lettura fleet stale degrada anche la supervisione',async()=>{
- // rev.3 (disegno S5): con la fleet conservata il codice degrada a non
+ // Con la fleet conservata il codice degrada a non
  // verificabile e NEANCHE il foglio puo' chiamare attested il dato fermo:
  // la riga «Controllo NC» dichiara il dato NON CORRENTE, mai un attestato
  // prestato dall'ultimo elenco buono, e mai un none ricostruito. In riga
@@ -108,7 +108,7 @@ test('CP07 sola lettura fleet stale degrada anche la supervisione',async()=>{
  // REALE della riga del foglio, fleet fresca contro fleet conservata, e'
  // provato col nome di questa CP in
  // frontend/src/components/PowerSheet.nc-supervision.test.jsx.
- // rev.2 conservata verbatim in tests/frozen/control-supervision-probe.r2.frozen.js.
+
  const {buildLocalRoster,ncControlCode}=await import('../frontend/src/lib/roster-view-model.js');
  const {setLang,t}=await import('../frontend/src/lib/i18n.js');
  globalThis.localStorage={lang:null,getItem(){return this.lang},setItem(_k,v){this.lang=v}};

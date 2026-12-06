@@ -28,6 +28,9 @@ const TESTS_DIR = __dirname;
 const HARNESS_FILES = Object.freeze([
   'run-isolated.js', 'isolated-home.cjs', 'real-home-guard.cjs', 'stall-watchdog.js',
   'tmux-containment.js', 'tunnel-supervisor-containment.js', 'pidfile-containment.js',
+  path.join('helpers', 'vl-host-pin.js'),
+  path.join('helpers', 'vl-tmpdir-guard.cjs'),
+  path.join('helpers', 'vl-host-pin-preload.cjs'),
 ]);
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -77,7 +80,7 @@ function harness(mode) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-runner-anomaly-'));
   const dir = path.join(fixture, 'tests');
   fs.mkdirSync(path.join(fixture, 'lib', 'cli'), { recursive: true });
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'helpers'), { recursive: true });
   fs.mkdirSync(path.join(fixture, 'tmp'), { recursive: true });
   for (const f of HARNESS_FILES) fs.copyFileSync(path.join(TESTS_DIR, f), path.join(dir, f));
   fs.copyFileSync(path.join(TESTS_DIR, '..', 'lib', 'cli', 'pidfile.js'), path.join(fixture, 'lib', 'cli', 'pidfile.js'));
@@ -148,4 +151,18 @@ test('senza anomalie la root della run viene rimossa come sempre', async (t) => 
   assert.ok(root, 'la sentinella deve aver scritto la root della run');
   assert.equal(fs.existsSync(root), false, 'senza anomalie la root non deve restare');
   assert.doesNotMatch(esito.stderr, /anomal/i, esito.stderr);
+});
+
+test('dove il demone c\'è ma l\'eccezione non si consegna, il bootstrap muore rumorosamente', async (t) => {
+  const h = harness('clean');
+  t.after(() => { pulisci(h.fixture, null); });
+  // Un demone finto: c'è, ma non ha la funzione a cui il bootstrap consegna
+  // l'eccezione. Il bootstrap tollera solo il file che manca; qui il file c'è.
+  const finto = path.join(h.fixture, 'lib', 'fleet', 'managed.js');
+  fs.mkdirSync(path.dirname(finto), { recursive: true });
+  fs.writeFileSync(finto, 'module.exports = {};\n');
+
+  const esito = await eseguiRunner(h);
+  assert.notEqual(esito.code, 0, `atteso il runner rosso, ottenuto ${esito.code}\n${esito.stdout}`);
+  assert.match(esito.stderr, /setVlSocketRefusalExceptionForTestsOnly is not a function/, esito.stderr);
 });

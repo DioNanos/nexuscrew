@@ -146,7 +146,7 @@ test('R2: la sostituzione dei byte fra registrazione e lettura e\' rifiutata', (
   assert.equal(v.component, 'flock');
 });
 
-// R2 giro 2 — la qualifica vale ANCHE in lettura: autorizzare l'uso del pin
+// La qualifica vale ANCHE in lettura: autorizzare l'uso del pin
 // dopo la registrazione e' una verifica, e deve rifiutare una catena che non e'
 // piu' quella qualificata al provision. Nessun chmod e nessun mkdir: la
 // verifica resta read-only.

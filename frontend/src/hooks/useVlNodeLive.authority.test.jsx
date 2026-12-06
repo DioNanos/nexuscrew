@@ -10,7 +10,7 @@ const response=(owner,generation)=>({instanceId:owner,protocol:'vl-node/1',nodes
 const deferred=()=>{let resolve,reject;const promise=new Promise((r,j)=>{resolve=r;reject=j});return {promise,resolve,reject}};
 afterEach(()=>{cleanup();vi.useRealTimers()});
 
-it('CP05 la fonte di owner B non attesta il nodo di owner A sulla stessa route',async()=>{
+it('la fonte di owner B non attesta il nodo di owner A sulla stessa route',async()=>{
  mocks.get.mockReset().mockResolvedValue(response(B,2));
  const h=renderHook(()=>useVlNodeLive('t',sA,true));
  await act(async()=>{});
@@ -19,7 +19,7 @@ it('CP05 la fonte di owner B non attesta il nodo di owner A sulla stessa route',
  expect(h.result.current,'instanceId diverso: la fonte non attesta presenza/assenza per owner A').toBeNull();
 });
 
-it('CP06 un errore più recente impedisce al vecchio successo di ripristinare corrente',async()=>{
+it('un errore più recente impedisce a una risposta precedente di ripristinare lo stato corrente',async()=>{
  vi.useFakeTimers();const old=deferred(),fresh=deferred();
  mocks.get.mockReset().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
  const h=renderHook(()=>useVlNodeLive('t',sA,true));
@@ -30,7 +30,7 @@ it('CP06 un errore più recente impedisce al vecchio successo di ripristinare co
  expect(h.result.current,'il giro vecchio non è autorità dopo il fallimento del giro nuovo').toBeNull();
 });
 
-it('CP07 un esito già pubblicato non viene consegnato come corrente alla nuova identità',async()=>{
+it('un esito già pubblicato non viene consegnato come corrente alla nuova identità',async()=>{
  const old=deferred(),fresh=deferred();
  mocks.get.mockReset().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
  const h=renderHook(({sessione})=>useVlNodeLive('t',sessione,true),{initialProps:{sessione:sA}});

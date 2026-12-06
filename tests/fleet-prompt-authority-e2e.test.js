@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.80 strato 2c — consultazione fresca, di sola lettura, del fence del
+// Consultazione fresca, di sola lettura, del fence del
 // proprietario sul lease autenticato. Lease manager e lease-client REALI su
 // socket TCP di test (nessun tmux, nessun NC vivo).
 const { test } = require('node:test');

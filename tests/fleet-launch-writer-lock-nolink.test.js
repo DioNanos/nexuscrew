@@ -29,6 +29,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const lock = require('../lib/fleet/launch-writer-lock.js');
 const { leggiStarttimeProc } = require('../lib/fleet/definitions.js');
+const { bootIdNodo } = require('../lib/fleet/process-identity.js');
 
 // --- seam -----------------------------------------------------------------
 
@@ -96,7 +97,23 @@ for (const codice of CODICI) {
     const r = lock.acquisisci(root);
     assert.equal(r.ok, true, JSON.stringify(r));
     const { grezzo, dato, st } = leggiFileLock(root);
-    assert.equal(grezzo, `${JSON.stringify({ v: 1, pid: process.pid, starttime: leggiStarttimeProc(process.pid), token: r.token })}\n`,
+    const boot = bootIdNodo();
+    const starttime = leggiStarttimeProc(process.pid);
+    const atteso = {
+      v: 1,
+      pid: process.pid,
+      starttime,
+      token: r.token,
+      ...(boot ? { bootId: boot } : {}),
+      identity: {
+        v: 1,
+        platform: process.platform,
+        unit: process.platform === 'darwin' ? 'epoch-sec' : 'ticks',
+        ...(Number.isSafeInteger(starttime) ? { starttime } : {}),
+        ...(boot ? { bootId: boot } : {}),
+      },
+    };
+    assert.equal(grezzo, `${JSON.stringify(atteso)}\n`,
       'contenuto completo, con newline finale');
     assert.equal(dato.v, 1);
     assert.equal(dato.pid, process.pid);
@@ -159,7 +176,23 @@ test('T4 EEXIST vero: link reale, secondo acquirente vivo rifiutato, takeover di
   const r1 = lock.acquisisci(root1);
   assert.equal(r1.ok, true, JSON.stringify(r1));
   const { grezzo: g1, dato: d1, st: s1 } = leggiFileLock(root1);
-  assert.equal(g1, `${JSON.stringify({ v: 1, pid: process.pid, starttime: leggiStarttimeProc(process.pid), token: r1.token })}\n`);
+  const boot1 = bootIdNodo();
+  const st1 = leggiStarttimeProc(process.pid);
+  assert.equal(g1, `${JSON.stringify({
+    v: 1,
+    pid: process.pid,
+    starttime: st1,
+    token: r1.token,
+    ...(boot1 ? { bootId: boot1 } : {}),
+    identity: {
+      v: 1,
+      platform: process.platform,
+      unit: process.platform === 'darwin' ? 'epoch-sec' : 'ticks',
+      ...(Number.isSafeInteger(st1) ? { starttime: st1 } : {}),
+      ...(boot1 ? { bootId: boot1 } : {}),
+    },
+  })}\n`);
+  assert.equal(d1.pid, process.pid);
   assert.equal(s1.mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(path.join(root1, 'launch-targets')), [lock.NOME]);
   assert.equal(lock.rilascia(root1, r1.token), true);
@@ -541,4 +574,66 @@ test('T9 nolink takeover: un lock altrui con token diverso non viene mai toccato
   assert.equal(r2.codice, 'altro-scrittore', JSON.stringify(r2));
   assert.equal(r2.pid, vivo.pid);
   assert.deepEqual(JSON.parse(fs.readFileSync(fileLock(root), 'utf8')), altrui);
+});
+
+
+// --- anche senza link il takeover occupato resta diagnostico bounded ---
+
+test('nolink takeover occupato: pid valido riportato, pid non positivo omesso', async (t) => {
+  const root = radiceNuova();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  scriviLockDi(root, await datoDiUnMorto(t));
+
+  const vivo = figlioVivo(t);
+  const dir = path.join(root, 'launch-targets');
+  const mutex = path.join(dir, lock.NOME_MUTEX);
+  fs.writeFileSync(mutex, `${JSON.stringify({ v: 1, pid: vivo.pid, starttime: leggiStarttimeProc(vivo.pid), token: 'takeover-vivo' })}\n`, { mode: 0o600 });
+  fs.chmodSync(mutex, 0o600);
+  negaLink(t, 'EPERM');
+  const conPid = lock.acquisisci(root);
+  assert.equal(conPid.ok, false);
+  assert.deepEqual(conPid, { ok: false, codice: 'takeover', pid: vivo.pid });
+
+  fs.rmSync(root, { recursive: true, force: true });
+  scriviLockDi(root, await datoDiUnMorto(t));
+  fs.writeFileSync(mutex, `${JSON.stringify({ v: 1, pid: 1.5, starttime: 1, token: 'takeover-invalido' })}\n`, { mode: 0o600 });
+  fs.chmodSync(mutex, 0o600);
+  const senzaPid = lock.acquisisci(root);
+  assert.equal(senzaPid.ok, false);
+  assert.deepEqual(senzaPid, { ok: false, codice: 'takeover' });
+});
+
+test('nolink takeover: mutex di boot diverso recuperato con verifica ino/dev', (t) => {
+  const root = radiceNuova();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const vivo = figlioVivo(t);
+  const bootPrecedente = '11111111-1111-4111-8111-111111111111';
+  const bootCorrente = '22222222-2222-4222-8222-222222222222';
+  scriviLockDi(root, {
+    v: 1,
+    pid: vivo.pid,
+    starttime: leggiStarttimeProc(vivo.pid),
+    token: 'lock-vecchio-boot',
+    bootId: bootPrecedente,
+    identity: { v: 1, platform: process.platform, unit: 'ticks', starttime: leggiStarttimeProc(vivo.pid), bootId: bootPrecedente },
+  });
+  const mutex = fileMutex(root);
+  fs.writeFileSync(mutex, `${JSON.stringify({
+    v: 1,
+    pid: vivo.pid,
+    starttime: leggiStarttimeProc(vivo.pid),
+    token: 'mutex-vecchio-boot',
+    bootId: bootPrecedente,
+    identity: { v: 1, platform: process.platform, unit: 'ticks', starttime: leggiStarttimeProc(vivo.pid), bootId: bootPrecedente },
+  })}\n`, { mode: 0o600 });
+  fs.chmodSync(mutex, 0o600);
+
+  negaLink(t, 'EPERM');
+  const r = lock.acquisisci(root, { bootIdImpl: () => bootCorrente });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const { dato } = leggiFileLock(root);
+  assert.equal(dato.token, r.token);
+  assert.equal(dato.bootId, bootCorrente);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'launch-targets')), [lock.NOME]);
+  assert.equal(lock.rilascia(root, r.token), true);
 });

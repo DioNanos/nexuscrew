@@ -382,6 +382,120 @@ test('4.3 confrontaTupla rileva il mismatch di un singolo campo alla volta su tu
   }
 });
 
+// The host platform is read in a single place inside the stop module, behind
+// every guard here, so the exception can be exercised without a phone: the value
+// is replaced and restored in a finally, never passed as a parameter. It stays
+// replaced until the call is over, because the module reads it again after
+// every await.
+async function conPiattaforma(valore, fn) {
+  const desc = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: valore, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, 'platform', desc);
+  }
+}
+
+// Su Android l'app non legge /proc/<pid>/ns/pid: la tuple porta il marcatore
+// android-no-pidns al posto dell'inode. Vale come prova solo li'.
+const MARCATORE = 'android-no-pidns';
+
+test('4.3b android: guardRecord e confrontaTupla accettano android-no-pidns su android e lo rifiutano su linux e macOS', async () => {
+  const mod = caricaModuloRecovery();
+  const attesa = makeHostIdentity({ pidNamespaceInode: MARCATORE });
+  const recordAndroid = {
+    launchId: '0123456789abcdef',
+    vlBin: '/tmp/vl',
+    vlBinSha256: 'a'.repeat(64),
+    XDG_STATE_HOME: '/tmp/state',
+    XDG_DATA_HOME: '/tmp/data',
+    XDG_CONFIG_HOME: '/tmp/cfg',
+    HOME: '/tmp/home',
+    uid: UID,
+    serverRoot: '/tmp/root',
+    ts: 1000,
+    version: 2,
+    hostIdentity: attesa,
+  };
+  const recordInode = { ...recordAndroid, hostIdentity: makeHostIdentity() };
+
+  for (const piattaforma of ['linux', 'darwin']) {
+    await conPiattaforma(piattaforma, () => {
+      assert.equal(mod.guardRecord(recordAndroid), false, `${piattaforma}: il record col marcatore non e un record`);
+      assert.equal(mod.confrontaTupla(attesa, { ...attesa }), false, `${piattaforma}: due tuple col marcatore non combaciano`);
+      assert.equal(mod.confrontaTupla(recordInode.hostIdentity, attesa), false, piattaforma);
+      // l'inode resta l'unica forma accettata
+      assert.equal(mod.guardRecord(recordInode), true, piattaforma);
+      assert.equal(mod.confrontaTupla(recordInode.hostIdentity, recordInode.hostIdentity), true, piattaforma);
+    });
+  }
+  await conPiattaforma('android', () => {
+    assert.equal(mod.guardRecord(recordAndroid), true, 'android: il record col marcatore e un record');
+    assert.equal(mod.confrontaTupla(attesa, { ...attesa }), true, 'android: la stessa tuple combacia');
+    assert.equal(mod.confrontaTupla(attesa, recordInode.hostIdentity), false, 'android: il marcatore non e l inode');
+    assert.equal(mod.confrontaTupla(recordInode.hostIdentity, attesa), false, 'android: e l inode non e il marcatore');
+    // un telefono che mostra il file dà l'inode: resta un record
+    assert.equal(mod.guardRecord(recordInode), true, 'android: il record con l inode resta valido');
+  });
+});
+
+test('4.4b android: il recovery ammette il record Android e giudica la sua tuple; su linux e macOS non lo ammette', async (t) => {
+  const mod = caricaModuloRecovery();
+  // L'host condivide il gruppo del coordinatore: HOST_IN_GROUP arriva solo dopo
+  // che la tuple registrata e stata confrontata con quella osservata e giudicata
+  // con il nodo. E il rifiuto che costa zero segnali.
+  for (const [piattaforma, atteso] of [['android', 'HOST_IN_GROUP'], ['linux', 'RECORD'], ['darwin', 'RECORD']]) {
+    const fx = makeValidRecord(t, { hostIdentity: { pidNamespaceInode: MARCATORE } });
+    const killCalls = [];
+    let clock = 10000;
+    const corso = await conPiattaforma(piattaforma, async () => {
+      const factory = mod.createHostRecovery({
+        fsRecovery: fs,
+        publishExclusive: pubblicaEsclusiva,
+        killProcess: (pid, sig) => { killCalls.push({ pid, sig }); },
+        osservaKernel: (pid, instanceId) => ({
+          state: 'observed',
+          processState: 'S',
+          identity: { ...fx.record.hostIdentity, instanceId: instanceId || OWNER },
+        }),
+        identitaNodo: () => ({ bootId: BOOT_ID, pidNamespaceInode: MARCATORE }),
+        identitaCoordinatore: () => ({ pgid: HOST_PID, sid: 77777 }),
+        monoNow: () => clock,
+        attesaImpl: async (ms) => { clock += Math.max(1, ms); },
+        probeRoot: async () => ({ r: { ok: true }, stato: { ok: true, state: 'lock', declared_pid: null, pid_number_in_use: null } }),
+      });
+      const opened = factory.openAttempt({
+        record: fx.record,
+        stateDir: fx.stateDir,
+        deadlineAt: clock + 8000,
+        phasePlan: piano(8000, clock + 8000),
+        allowHostRecovery: true,
+        fenceCheck: () => true,
+      }, 'silent');
+      let res = null;
+      if (opened && opened.ok) {
+        try {
+          res = await factory.recover(opened.attempt, 'silent');
+        } finally {
+          factory.closeAttempt(opened.attempt);
+        }
+      }
+      return { opened, res };
+    });
+    if (atteso === 'RECORD') {
+      assert.equal(corso.opened && corso.opened.ok, false, `${piattaforma}: ammissione rifiutata`);
+      assert.equal(corso.opened.code, atteso, piattaforma);
+      assert.equal(corso.res, null, piattaforma);
+    } else {
+      assert.equal(corso.opened && corso.opened.ok, true, `${piattaforma}: openAttempt ok`);
+      assert.equal(corso.res.outcome, 'host-stop-failed', piattaforma);
+      assert.equal(corso.res.code, atteso, `${piattaforma}: la tuple col marcatore e stata giudicata`);
+    }
+    assert.deepEqual(killCalls, [], `${piattaforma}: zero killProcess`);
+  }
+});
+
 test('4.4 recover rifiuta con zero segnali quando host condivide pgid o sid con il coordinatore o non soddisfa pid===pgid===sid', async (t) => {
   const mod = caricaModuloRecovery();
   assert.equal(typeof mod?.createHostRecovery, 'function', '4.4: export createHostRecovery mancante in lib/fleet/vl-host-recovery.js');

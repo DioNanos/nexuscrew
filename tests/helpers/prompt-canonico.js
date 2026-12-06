@@ -1,6 +1,6 @@
 'use strict';
 // Fixture per i test che osservano l'esito della consegna dal percorso
-// canonico (0.9.80, strato 2c). Il supervisore finto fa quel che farebbe il
+// canonico. Il supervisore finto fa quel che farebbe il
 // vero: scrive il record canonico nella directory del canale del PAYLOAD
 // (`payload.promptOutcome`) e attesta la generazione ammessa. Nessun marcatore
 // volatile, nessun tmux reale.

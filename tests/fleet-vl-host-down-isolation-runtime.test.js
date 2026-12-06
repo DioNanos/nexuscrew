@@ -68,6 +68,10 @@ function mondo(t, extraCfg = {}) {
   const notinusef = path.join(root, 'live-not-in-use');
   const vllog = path.join(root, 'vl.log');
   fs.writeFileSync(vllog, '');
+  const selectorCapf = path.join(root, 'selector-cap');
+  const reqProff = path.join(root, 'require-profile');
+  const statusProfLog = path.join(root, 'status-prof.log');
+  fs.writeFileSync(statusProfLog, '');
   const muori = path.join(root, 'muori');
   const vlBin = path.join(home, '.local', 'bin', 'vl');
   fs.writeFileSync(vlBin, `#!${process.execPath}
@@ -78,6 +82,9 @@ const HOSTPID = ${JSON.stringify(hostpid)};
 const MODE = ${JSON.stringify(modef)};
 const NOPID = ${JSON.stringify(nopidf)};
 const NOTINUSE = ${JSON.stringify(notinusef)};
+const SELECTOR_CAP = ${JSON.stringify(selectorCapf)};
+const REQPROF = ${JSON.stringify(reqProff)};
+const STATUSPROFLOG = ${JSON.stringify(statusProfLog)};
 const nota = (c) => fs.appendFileSync(LOG, c + '\\n');
 const leggiPid = () => { try { return Number(fs.readFileSync(HOSTPID, 'utf8').trim()) || 0; } catch (_) { return 0; } };
 const esiste = (p) => { try { process.kill(p, 0); return true; } catch (_) { return false; } };
@@ -107,11 +114,33 @@ const identitaKernel = (p) => {
 };
 const argv = process.argv.slice(2);
 if (argv[0] === '--version') { process.stdout.write('vl 0.4.0\\n'); process.exit(0); }
+if (argv[0] === 'status') {
+  if (!fs.existsSync(SELECTOR_CAP)) process.exit(1);
+  process.stdout.write(JSON.stringify({ version: 'vl 0.4.0', capabilities: { model_selector: 'profile' } }) + '\\n');
+  process.exit(0);
+}
+if (argv[0] === 'models' && argv[1] === '--json') {
+  process.stdout.write(JSON.stringify({
+    schema_version: 1, inventory: 'config',
+    active: { profile: 'work', source: 'config_default' }, active_error: null,
+    preset_names_resolvable: true, excluded: { not_assembled: 0, invalid_identifier: 0 },
+    profiles: [
+      { id: 'work', provider: 'openai-compat', model: 'm-work', context_window: 1000,
+        max_output_tokens: 100, supported_efforts: [], source: 'config', key: 'not_needed', auth_surface: null },
+      { id: 'other', provider: 'openai-compat', model: 'm-other', context_window: 1000,
+        max_output_tokens: 100, supported_efforts: [], source: 'config', key: 'not_needed', auth_surface: null },
+    ],
+  }) + '\\n');
+  process.exit(0);
+}
 if (argv[0] === 'host' && argv[1] === 'status') {
   nota('status');
   const p = leggiPid();
   const iRoot = argv.lastIndexOf('--server-root');
   const radice = iRoot >= 0 ? String(argv[iRoot + 1] || '') : '';
+  const iProf = argv.lastIndexOf('--profile');
+  const profArg = iProf >= 0 ? String(argv[iProf + 1] || '') : '';
+  fs.appendFileSync(STATUSPROFLOG, (radice.indexOf('nc-vl-cap-') !== -1 ? 'cap:' : 'live:') + profArg + '\\n');
   // Schema REALE di \`vl host status --json\` (VL 0.4; catturato dall'E2E2:
   // schema_version, state, declared_pid, pid_number_in_use, since, server_root,
   // explicit_root, profile, profile_source, residual_lock, error). NON esiste
@@ -131,9 +160,13 @@ if (argv[0] === 'host' && argv[1] === 'status') {
     process.exit(0);
   }
   if (p > 0 && esiste(p)) {
+    const attesoProf = fs.existsSync(REQPROF) ? fs.readFileSync(REQPROF, 'utf8').trim() : '';
+    const peerId = (!attesoProf || profArg === attesoProf)
+      ? identitaKernel(p)
+      : { schema_version: 1, state: 'unverified' };
     process.stdout.write(JSON.stringify({ ...comune, state: 'live', declared_pid: p,
       pid_number_in_use: true, since: { source: 'declared', unix: 1 },
-      peer_identity: identitaKernel(p) }) + '\\n');
+      peer_identity: peerId }) + '\\n');
   } else if (fs.existsSync(NOPID)) {
     process.stdout.write(JSON.stringify({ ...comune, state: 'live', declared_pid: null,
       pid_number_in_use: null, since: { source: 'declared', unix: 1 } }) + '\\n');
@@ -288,7 +321,8 @@ process.exit(0);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const mondoCfg = cfgBase;
   return {
-    root, home, filesRoot, hostpid, modef, nopidf, notinusef, vllog, muori, statoPath, mondoCfg,
+    root, home, filesRoot, hostpid, modef, nopidf, notinusef, vllog, selectorCapf, reqProff, statusProfLog,
+    muori, statoPath, mondoCfg,
     async fleet() {
       const f = await createBuiltinFleet(mondoCfg);
       t.after(() => f.close().catch(() => {}));
@@ -547,4 +581,151 @@ test('F1-bis: declared_pid non in uso → pid-assente, nessuno stop', async (t) 
     && e.data && e.data.motivoIsolamento === 'pid-assente');
   assert.equal(stops(w), 0, 'nessun comando di stop');
   assert.equal(sessioniVive(w).length, 1, 'nessun teardown');
+});
+
+// 9. percorso del 500 di downSerializzato quando la prima fase host fallisce
+//    con isolamento ignoto (registrata viva, pid dichiarato di un altro processo):
+//    restituisce HOST_STOP_FAILED strutturato con motivoIsolamento, reattestRefused
+//    e hostDetail, senza ReferenceError; zero stop, record marcato incerto.
+test('downSerializzato 500 su prima fallita (ignoto) espone hostDetail e reattestRefused senza ReferenceError', async (t) => {
+  const w = mondo(t);
+  const fleet = await w.fleet();
+  const host1 = avviaHostHelper();
+  const host2 = avviaHostHelper();
+  t.after(() => { try { host1.kill('SIGKILL'); } catch (_) {} });
+  t.after(() => { try { host2.kill('SIGKILL'); } catch (_) {} });
+  await attendiVivo(host1);
+  await attendiVivo(host2);
+  fs.writeFileSync(w.hostpid, `${host1.pid}\n`);
+  await fleet.up('CellaIso');
+
+  // host1 resta vivo; il pid diagnostico punta a host2 -> isolamento ignoto, morte:registrata-viva.
+  fs.writeFileSync(w.hostpid, `${host2.pid}\n`);
+  let err = null;
+  try {
+    await fleet.down('CellaIso');
+  } catch (e) {
+    err = e;
+  }
+  assert.ok(err, 'down deve rifiutare su isolamento ignoto');
+  assert.notEqual(err.name, 'ReferenceError', `nessun ReferenceError: ${err.message}`);
+  assert.equal(err.status, 500);
+  assert.equal(err.fleetCode, 'HOST_STOP_FAILED');
+  assert.ok(err.data, 'data presente nel 500');
+  assert.equal(err.data.outcome, 'host-stop-failed');
+  assert.equal(err.data.motivoIsolamento, 'ignoto');
+  assert.equal(err.data.reattestRefused, 'morte:registrata-viva');
+  assert.deepEqual(err.data.hostDetail, {
+    stopSent: false,
+    race: false,
+    via: null,
+    spawned: 0,
+    motivoIsolamento: 'ignoto',
+    reattestRefused: 'morte:registrata-viva',
+  });
+  assert.equal(stops(w), 0, 'nessun comando di stop inviato');
+  assert.equal(vivo(host1.pid), true, 'host1 resta vivo');
+  assert.equal(vivo(host2.pid), true, 'host2 resta vivo');
+  assert.equal(sessioniVive(w).length, 1, 'sessione intatta');
+  const recPath = path.join(w.filesRoot, launchTarget.DIR, `${SESSIONE}.json`);
+  assert.equal(JSON.parse(fs.readFileSync(recPath, 'utf8')).incerto, true, 'record marcato incerto');
+});
+
+// 10. launchProfile nel contesto del lancio — selettore VL_MODEL / bridge -p
+//     senza managed.vlProfile, edit della definizione a lancio attivo, contesto
+//     storico senza launchProfile e campo malformato (fail-closed).
+test('runtime salva launchProfile (selettore VL_MODEL, bridge -p), ignora edit attivo, ripiega su storico e rifiuta malformato', async (t) => {
+  const ctxPathOf = (w) => path.join(vlCellBaseDir(w.home, OWNER, 'CellaIso'), 'host-context.json');
+
+  // (10a) Selettore VL_MODEL (vl.native senza managed.vlProfile) + edit definizione a lancio attivo.
+  {
+    const w = mondo(t);
+    fs.writeFileSync(w.selectorCapf, '1\n');
+    fs.writeFileSync(w.reqProff, 'work\n');
+    const fleet = await w.fleet();
+    await fleet.engine('CellaIso', 'vl.native', { model: 'm-work' });
+    const host = avviaHostHelper();
+    t.after(() => { try { host.kill('SIGKILL'); } catch (_) {} });
+    await attendiVivo(host);
+    fs.writeFileSync(w.hostpid, `${host.pid}\n`);
+    await fleet.up('CellaIso');
+    assert.equal(JSON.parse(fs.readFileSync(ctxPathOf(w), 'utf8')).launchProfile, 'work');
+
+    // Edit legittimo con lancio attivo: cambia sia engine (vlProfile) sia cella (model).
+    await fleet.editEngine('vl.native', {
+      managed: { client: 'vl', provider: 'native', vlProfile: 'other', model: '', permissionPolicy: 'standard' },
+    });
+    await fleet.engine('CellaIso', 'vl.native', { model: 'm-other' });
+    fs.writeFileSync(w.statusProfLog, '');
+
+    const down = await fleet.down('CellaIso');
+    assert.equal(down.ok, true, JSON.stringify(down));
+    const sonde = fs.readFileSync(w.statusProfLog, 'utf8').trim().split('\n').filter(Boolean);
+    assert.ok(sonde.length >= 2, `sonde down + post-ack attese: ${JSON.stringify(sonde)}`);
+    assert.ok(sonde.every((r) => r === 'live:work'), `down deve usare solo launchProfile=work: ${JSON.stringify(sonde)}`);
+  }
+
+  // (10b) Selettore bridge (-p aggiunto senza managed.vlProfile e senza capability selector).
+  {
+    const w = mondo(t);
+    fs.writeFileSync(w.reqProff, 'work\n');
+    const fleet = await w.fleet();
+    await fleet.engine('CellaIso', 'vl.native', { model: 'work' });
+    const host = avviaHostHelper();
+    t.after(() => { try { host.kill('SIGKILL'); } catch (_) {} });
+    await attendiVivo(host);
+    fs.writeFileSync(w.hostpid, `${host.pid}\n`);
+    await fleet.up('CellaIso');
+    assert.equal(JSON.parse(fs.readFileSync(ctxPathOf(w), 'utf8')).launchProfile, 'work');
+    fs.writeFileSync(w.statusProfLog, '');
+
+    const down = await fleet.down('CellaIso');
+    assert.equal(down.ok, true, JSON.stringify(down));
+    const sonde = fs.readFileSync(w.statusProfLog, 'utf8').trim().split('\n').filter(Boolean);
+    assert.ok(sonde.length >= 2 && sonde.every((r) => r === 'live:work'), JSON.stringify(sonde));
+  }
+
+  // (10c) Contesto storico senza launchProfile: il profilo di ripiego deriva dalla definizione corrente.
+  {
+    const w = mondo(t);
+    fs.writeFileSync(w.reqProff, 'work\n');
+    const fleet = await w.fleet();
+    await fleet.editEngine('vl.native', {
+      managed: { client: 'vl', provider: 'native', vlProfile: 'work', model: '', permissionPolicy: 'standard' },
+    });
+    const host = avviaHostHelper();
+    t.after(() => { try { host.kill('SIGKILL'); } catch (_) {} });
+    await attendiVivo(host);
+    fs.writeFileSync(w.hostpid, `${host.pid}\n`);
+    await fleet.up('CellaIso');
+    const ctx = JSON.parse(fs.readFileSync(ctxPathOf(w), 'utf8'));
+    delete ctx.launchProfile;
+    fs.writeFileSync(ctxPathOf(w), JSON.stringify(ctx));
+    fs.writeFileSync(w.statusProfLog, '');
+
+    const down = await fleet.down('CellaIso');
+    assert.equal(down.ok, true, JSON.stringify(down));
+    const sonde = fs.readFileSync(w.statusProfLog, 'utf8').trim().split('\n').filter(Boolean);
+    assert.ok(sonde.length >= 2 && sonde.every((r) => r === 'live:work'), JSON.stringify(sonde));
+  }
+
+  // (10d) Campo launchProfile malformato su disco: rifiuto fail-closed, zero stop, host e sessione intatti.
+  {
+    const w = mondo(t);
+    const fleet = await w.fleet();
+    const host = avviaHostHelper();
+    t.after(() => { try { host.kill('SIGKILL'); } catch (_) {} });
+    await attendiVivo(host);
+    fs.writeFileSync(w.hostpid, `${host.pid}\n`);
+    await fleet.up('CellaIso');
+    const ctx = JSON.parse(fs.readFileSync(ctxPathOf(w), 'utf8'));
+    ctx.launchProfile = '../bad';
+    fs.writeFileSync(ctxPathOf(w), JSON.stringify(ctx));
+
+    await assert.rejects(() => fleet.down('CellaIso'),
+      (e) => e.status === 500 && e.fleetCode === 'HOST_UNRESOLVABLE');
+    assert.equal(stops(w), 0, 'nessun comando di stop su launchProfile malformato');
+    assert.equal(vivo(host.pid), true, 'host ancora vivo');
+    assert.equal(sessioniVive(w).length, 1, 'sessione intatta');
+  }
 });

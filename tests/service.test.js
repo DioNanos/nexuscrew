@@ -17,6 +17,7 @@ const ctx = (over = {}) => ({
   nodeBin: '/usr/bin/node',
   port: 41820,
   home: '/home/user',
+  accountHome: over.home || '/home/user',
   uid: 1000,
   ...over,
 });
@@ -99,12 +100,12 @@ test('ensureLinuxTmuxSurvival: drop-in atomico, idempotente e daemon-reload', ()
     calls.push([bin, args]);
     return args.includes('--property=KillMode') ? 'process\n' : '';
   };
-  const first = ensureLinuxTmuxSurvival({ home, execImpl });
+  const first = ensureLinuxTmuxSurvival({ home, accountHome: home, execImpl });
   assert.equal(first.target, linuxTmuxSurvivalPath(home));
   assert.equal(first.written, true);
   assert.equal(fs.statSync(first.target).mode & 0o777, 0o644);
   assert.match(fs.readFileSync(first.target, 'utf8'), /KillMode=process/);
-  const second = ensureLinuxTmuxSurvival({ home, execImpl });
+  const second = ensureLinuxTmuxSurvival({ home, accountHome: home, execImpl });
   assert.equal(second.written, false);
   assert.equal(calls.filter(([bin, args]) => bin === 'systemctl' && args.includes('daemon-reload')).length, 2);
   assert.equal(calls.filter(([bin, args]) => bin === 'systemctl' && args.includes('--property=KillMode')).length, 2);
@@ -115,7 +116,7 @@ test('ensureLinuxTmuxSurvival: drop-in atomico, idempotente e daemon-reload', ()
 test('ensureLinuxTmuxSurvival: rifiuta un override systemd effettivo non sicuro', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-survival-override-'));
   assert.throws(() => ensureLinuxTmuxSurvival({
-    home,
+    home, accountHome: home,
     execImpl: (_bin, args) => args.includes('--property=KillMode') ? 'control-group\n' : '',
   }), /unsafe effective systemd KillMode=control-group/);
   assert.match(fs.readFileSync(linuxTmuxSurvivalPath(home), 'utf8'), /KillMode=process/);
@@ -129,7 +130,7 @@ test('ensureLinuxTmuxSurvival: rifiuta un drop-in symlink', () => {
   const real = path.join(home, 'real.conf');
   fs.writeFileSync(real, '[Service]\nKillMode=control-group\n');
   fs.symlinkSync(real, target);
-  assert.throws(() => ensureLinuxTmuxSurvival({ home, execImpl: () => {} }), /unsafe systemd drop-in/);
+  assert.throws(() => ensureLinuxTmuxSurvival({ home, accountHome: home, execImpl: () => {} }), /unsafe systemd drop-in/);
   assert.match(fs.readFileSync(real, 'utf8'), /control-group/);
   fs.rmSync(home, { recursive: true, force: true });
 });

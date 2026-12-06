@@ -204,6 +204,12 @@ const path = require('node:path');
 const SCRIPT_TMUX = ${JSON.stringify(SCRIPT_TMUX)};
 const PERCORSO_BUILTIN = ${JSON.stringify(PERCORSO_BUILTIN)};
 const PERCORSO_DEFS = ${JSON.stringify(path.join(REPO_ROOT, 'lib', 'fleet', 'definitions.js'))};
+const PERCORSO_MANAGED = ${JSON.stringify(path.join(REPO_ROOT, 'lib', 'fleet', 'managed.js'))};
+// The refusal of a control socket that fits under no name is unconditional in
+// the daemon, and the homes of this world lie deeper than any name fits. The
+// harness hands the exception to the test process only: here it is handed to
+// this process too, the same way (tests/isolated-home.cjs).
+require(PERCORSO_MANAGED).setVlSocketRefusalExceptionForTestsOnly(() => true);
 function mondo() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-wire-f-'));
   const home = path.join(root, 'home');

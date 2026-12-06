@@ -135,6 +135,27 @@ test('pin: un componente non qualificato arriva come fleetCode e nel dato', asyn
   assert.equal(String(errore.message).includes('flock'), true);
 });
 
+test('budget: la riserva rifiutata per budget esce col suo codice, non come LOCK_UNAVAILABLE', async (t) => {
+  const d = W.scriviMondo({ famiglia: 'vl' });
+  t.after(() => W.pulisci(d));
+  // La riserva simulata risponde refused/BUDGET, come fa la riserva vera quando
+  // il suo tempo finisce prima del lock.
+  const { runtime } = W.apriRuntime(d, {
+    riservaRootClaim: async () => ({ ok: false, outcome: 'refused', code: 'BUDGET' }),
+  });
+  t.after(() => { try { runtime.shutdown(); } catch (_) {} });
+  const errore = await runtime.up(d.cella).then(() => null, (e) => e);
+  assert.ok(errore, 'l\'up doveva rifiutare');
+  assert.equal(errore.status, 500);
+  assert.equal(errore.fleetPhase, 'preflight');
+  assert.equal(errore.fleetCode, 'BUDGET');
+  assert.equal(errore.data.outcome, 'refused');
+  assert.equal(errore.data.pinCode, undefined);
+  // Nessun effetto: il record del lancio non c'e'.
+  const lt = require('../lib/fleet/launch-target.js');
+  assert.equal(lt.leggi(d.filesRoot, d.sessione).stato, 'assente');
+});
+
 test('pin: hash del pin del file reale ancora quello del manifest (controllo)', () => {
   const p = path.join(__dirname, '..', 'lib', 'fleet', 'vl-claim-section.js');
   assert.equal(sha256File(p), REALE.helper.sha256);

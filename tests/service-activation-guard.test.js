@@ -28,6 +28,7 @@ function linuxCtx(home, over = {}) {
     nodeBin: '/usr/bin/node',
     port: 41820,
     home,
+    accountHome: home,
     uid: 1000,
     ...over,
   };
@@ -116,7 +117,7 @@ test('installService linux: an empty FragmentPath (unit never installed) activat
 
 test('installService mac: a label already loaded from another plist is not booted out or bootstrapped', () => {
   const home = tmpDir('nc-n25-mac-');
-  const ctx = { repoRoot: '/Users/user/nexuscrew', nodeBin: '/usr/local/bin/node', port: 41820, home, uid: 1000 };
+  const ctx = { repoRoot: '/Users/user/nexuscrew', nodeBin: '/usr/local/bin/node', port: 41820, home, accountHome: home, uid: 1000 };
   const calls = [];
   const execImpl = (bin, args) => {
     calls.push([bin, args.join(' ')]);
@@ -138,7 +139,7 @@ test('installService mac: a label already loaded from another plist is not boote
 
 test('installService mac: an unreadable loaded job keeps the previous behaviour (no unproven skip)', () => {
   const home = tmpDir('nc-n25-mac-unreadable-');
-  const ctx = { repoRoot: '/Users/user/nexuscrew', nodeBin: '/usr/local/bin/node', port: 41820, home, uid: 1000 };
+  const ctx = { repoRoot: '/Users/user/nexuscrew', nodeBin: '/usr/local/bin/node', port: 41820, home, accountHome: home, uid: 1000 };
   const calls = [];
   let prints = 0;
   const execImpl = (bin, args) => {
@@ -173,6 +174,7 @@ test('runInit: a temporary HOME the manager does not load reports the skip inste
   const result = runInit({
     platform: 'linux',
     home,
+    accountHome: home,
     execImpl,
     tmuxOk: true,
     printUrl: false,

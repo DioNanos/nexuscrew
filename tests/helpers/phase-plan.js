@@ -1,4 +1,5 @@
 'use strict';
+require('./vl-tmpdir-guard.cjs'); // per-process TMPDIR guard (direct node --test runs)
 
 // Test-only down plan for the direct recovery boundaries.
 // The tables are LITERAL on purpose: the product keeps the only construction

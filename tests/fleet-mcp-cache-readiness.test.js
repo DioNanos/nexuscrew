@@ -3,14 +3,14 @@
 // Copre: encoding cwd, boot stamp, stati per-server sul SOLO boot corrente
 // (mai log vecchi), tolleranza a righe malformate/schema variabile (error
 // senza debug), attesa bounded con deadline composta e cancellazione.
-const { test } = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const {
-  ADAPTER_CLIENT_VERSION, bootStampOf, encodeCwdForCache, encodeServerForCache, readinessNow, waitMcpReadiness,
+  ADAPTER_CLIENT_VERSION, bootStampOf, defaultCacheRoot, encodeCwdForCache, encodeServerForCache, readinessNow, waitMcpReadiness,
 } = require('../lib/fleet/mcp-cache-readiness.js');
 
 function tmpRoot(t) {
@@ -177,4 +177,92 @@ test('readinessNow con collisione di normalizzazione: due nomi distinti leggono 
   assert.strictEqual(r.servers['foo_bar'], 'ready');
   assert.strictEqual(r.servers['foo.bar'], 'ready');
   assert.deepStrictEqual(r.ready, ['foo.bar', 'foo_bar']);
+});
+
+// ── Server stderr non è un guasto; Successfully connected prevale ──────────────
+// Measured: the client records the server's stderr as an error without a debug
+// field before the connection lands, and "Successfully connected" arrives after.
+// Quello NON è un guasto: ignorarlo è la differenza fra l'insieme che si chiude
+// in anticipo come failed e l'attesa onesta fino alla connessione. Guasto resta
+// «Connection failed» (in debug o in error) o qualunque altro error.
+test('readinessNow: record "Server stderr:" senza debug NON è un guasto (pending finché non connesso)', (t) => {
+  const root = tmpRoot(t);
+  const cwd = '/tmp/probe-stderr';
+  writeBoot(root, cwd, 'chatty', START_STAMP, [
+    { debug: 'Starting connection with timeout of 30000ms', timestamp: 'x' },
+    { error: 'Server stderr: mcp server listening on stdio', timestamp: 'x' },
+  ]);
+  const r = readinessNow({ cacheRoot: root, cwd, expectedServers: ['chatty'], notBeforeMs: START });
+  assert.strictEqual(r.servers.chatty, 'pending', 'lo stderr da solo non conclude il boot');
+  assert.strictEqual(r.state, 'pending');
+});
+
+test('readinessNow: stderr poi Successfully connected = ready (boot memory-like)', (t) => {
+  const root = tmpRoot(t);
+  const cwd = '/tmp/probe-stderr';
+  writeBoot(root, cwd, 'memory', START_STAMP, [
+    { debug: 'Starting connection with timeout of 30000ms' },
+    { error: 'Server stderr: [memory] listening', timestamp: 'x' },
+    { debug: 'Successfully connected (transport: stdio) in 6068ms' },
+  ]);
+  const r = readinessNow({ cacheRoot: root, cwd, expectedServers: ['memory'], notBeforeMs: START });
+  assert.strictEqual(r.servers.memory, 'ready');
+  assert.strictEqual(r.state, 'ready');
+});
+
+test('readinessNow: stderr poi Connection failed = failed (guasto vero dopo lo stderr)', (t) => {
+  const root = tmpRoot(t);
+  const cwd = '/tmp/probe-stderr';
+  writeBoot(root, cwd, 'broken', START_STAMP, [
+    { debug: 'Starting connection with timeout of 30000ms' },
+    { error: 'Server stderr: browser did not answer yet', timestamp: 'x' },
+    { debug: 'Connection failed after 30000ms (CONNECTION_CLOSED): Connection closed' },
+    { error: 'Connection failed (CONNECTION_TIMEOUT)', timestamp: 'x' },
+  ]);
+  const r = readinessNow({ cacheRoot: root, cwd, expectedServers: ['broken'], notBeforeMs: START });
+  assert.strictEqual(r.servers.broken, 'failed');
+  assert.strictEqual(r.state, 'degraded');
+});
+
+test('readinessNow: Successfully connected prevale su un error precedente (error poi ready)', (t) => {
+  const root = tmpRoot(t);
+  const cwd = '/tmp/probe-stderr';
+  writeBoot(root, cwd, 'retry', START_STAMP, [
+    { error: 'Connection failed (CONNECTION_CLOSED): Connection closed', timestamp: 'x' },
+    { debug: 'Successfully connected (transport: stdio) in 1200ms' },
+  ]);
+  const r = readinessNow({ cacheRoot: root, cwd, expectedServers: ['retry'], notBeforeMs: START });
+  assert.strictEqual(r.servers.retry, 'ready');
+});
+
+// ── Cartella della cache per piattaforma ───────────────────────────────────────
+// Su macOS il client scrive i log MCP in ~/Library/Caches/claude-cli-nodejs
+// (convenzione cache utente di darwin); altrove resta ~/.cache. La root di
+// default NON è mai più hardcoded come Linux-only.
+test('defaultCacheRoot: darwin → ~/Library/Caches/claude-cli-nodejs, altri → ~/.cache/claude-cli-nodejs', () => {
+  assert.strictEqual(
+    defaultCacheRoot({ platform: 'darwin', homedir: '/Users/tester' }),
+    '/Users/tester/Library/Caches/claude-cli-nodejs',
+  );
+  assert.strictEqual(
+    defaultCacheRoot({ platform: 'linux', homedir: '/home/tester' }),
+    '/home/tester/.cache/claude-cli-nodejs',
+  );
+});
+
+test('readinessNow senza cacheRoot usa defaultCacheRoot (default Linux invariato)', (t) => {
+  const home = tmpRoot(t);
+  const cwd = '/tmp/probe-default';
+  const saved = mock.method(os, 'homedir', () => home);
+  try {
+    const root = defaultCacheRoot({ platform: process.platform, homedir: home });
+    writeBoot(root, cwd, 'alpha', START_STAMP, [
+      { debug: 'Successfully connected (transport: stdio) in 42ms' },
+    ]);
+    const r = readinessNow({ cwd, expectedServers: ['alpha'], notBeforeMs: START });
+    assert.strictEqual(r.servers.alpha, 'ready');
+    assert.strictEqual(r.state, 'ready');
+  } finally {
+    saved.mock.restore();
+  }
 });

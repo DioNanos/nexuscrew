@@ -37,6 +37,16 @@ function nodo() {
   return { bootId: BOOT, pidNamespaceInode: '9' };
 }
 
+// /proc/self/stat as identitaCoordinatoreKernel reads it: pid (comm) state ppid pgrp session ...
+function statCoordinatore(pgrp, session) {
+  return `4242 (nexuscrew) S 1 ${pgrp} ${session} 0 -1 4194560 100\n`;
+}
+
+// A fs that answers every read with that one line.
+function fsConStat(stat) {
+  return { readFileSync: () => stat };
+}
+
 test('schema: pending si completa solo con la tuple chiusa', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-id-'));
   const bin = path.join(home, 'vl');
@@ -86,6 +96,45 @@ test('giudizio: leader di un\'altra sessione e\' isolato; stesso gruppo no', () 
   }), 'ignoto');
   assert.equal(host.giudicaIsolamento({
     registrata, osservata: identita(), coordinatore: coord, nodo: { bootId: BOOT, pidNamespaceInode: '8' },
+  }), 'ignoto');
+});
+
+test('judgement: coordinator with session 0 (Android, Termux:Boot) keeps group, tuple and node mandatory', () => {
+  const registrata = identita();
+  const coord0 = { pgid: 7, sid: 0 };
+  assert.equal(host.giudicaIsolamento({
+    registrata, osservata: identita(), coordinatore: coord0, nodo: nodo(),
+  }), 'isolato');
+  assert.equal(host.giudicaIsolamento({
+    registrata, osservata: identita(), coordinatore: { pgid: 50, sid: 0 }, nodo: nodo(),
+  }), 'nel-gruppo');
+  // A positive session keeps the comparison: unchanged.
+  assert.equal(host.giudicaIsolamento({
+    registrata, osservata: identita(), coordinatore: { pgid: 7, sid: 50 }, nodo: nodo(),
+  }), 'ignoto');
+  // Rest of the judgement with session 0: tuple and node still decide.
+  assert.equal(host.giudicaIsolamento({
+    registrata, osservata: identita({ startTicks: '101' }), coordinatore: coord0, nodo: nodo(),
+  }), 'ignoto');
+  assert.equal(host.giudicaIsolamento({
+    registrata, osservata: identita(), coordinatore: coord0, nodo: { bootId: BOOT, pidNamespaceInode: '8' },
+  }), 'ignoto');
+});
+
+test('coordinator kernel identity: session 0 is accepted (Android, Termux:Boot); negative session, group 0 or missing session give none', () => {
+  const daemon = host.identitaCoordinatoreKernel(fsConStat(statCoordinatore(979, 0)));
+  assert.deepEqual(daemon, { pgid: 979, sid: 0 });
+  assert.equal(host.giudicaIsolamento({
+    registrata: identita(), osservata: identita(), coordinatore: daemon, nodo: nodo(),
+  }), 'isolato');
+  assert.equal(host.identitaCoordinatoreKernel(fsConStat(statCoordinatore(979, -1))), null);
+  assert.equal(host.identitaCoordinatoreKernel(fsConStat(statCoordinatore(0, 50))), null);
+  // A stat without the session field is not a daemon with session 0.
+  assert.equal(host.identitaCoordinatoreKernel(fsConStat('4242 (nexuscrew) S 1 979\n')), null);
+  // No identity of the coordinator, no judgement: the down stays where it is.
+  assert.equal(host.giudicaIsolamento({
+    registrata: identita(), osservata: identita(),
+    coordinatore: host.identitaCoordinatoreKernel(fsConStat(statCoordinatore(979, -1))), nodo: nodo(),
   }), 'ignoto');
 });
 

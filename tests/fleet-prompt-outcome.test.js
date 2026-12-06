@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.80 strato 2b — record durevole dell'esito della consegna del prompt:
+// Record durevole dell'esito della consegna del prompt:
 // schema chiuso, permessi, durabilita' (fsync file + rename + fsync dir),
 // lettore legato all'autorita' del lancio, transizioni monotone per
 // generazione, tabella canonica C3, retention. Nessun testo del prompt,

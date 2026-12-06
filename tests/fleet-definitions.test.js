@@ -6,7 +6,9 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   parseDefinitions, validateCommandTrust, resolveCwd,
-  loadDefinitions, atomicWrite, CAPS,
+  loadDefinitions, atomicWrite, aggiornaDefinizioni,
+  proprietarioVivo, costruisciTokenLock, parsaTokenLock,
+  CAPS, leggiStarttimeProc, leggiIdentitaProc,
 } = require('../lib/fleet/definitions.js');
 
 // Fixture valida minimale + estesa. Restituisce copie fresche.
@@ -737,4 +739,266 @@ test('isVlNewSessionSupported: predicato condiviso coerente tra managed e custom
   assert.equal(isVlNewSessionSupported({ command: '/bin/echo', newSessionEnv: true }), true);
   assert.equal(isVlNewSessionSupported({ command: '/bin/echo', newSessionEnv: false }), false);
   assert.equal(isVlNewSessionSupported({ command: '/bin/echo' }), false);
+});
+
+
+test('identita processo: definitions delega al contratto unico senza leggere il nodo', () => {
+  const stat = '4242 (nome) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 777 0 0\n';
+  const letture = [];
+  const fsImpl = {
+    readFileSync(p) { letture.push(p); return stat; },
+    existsSync(p) { letture.push(p); return true; },
+  };
+  assert.deepEqual(leggiIdentitaProc(4242, { fs: fsImpl }), { esito: 'presente', nascita: 777 });
+  assert.equal(leggiStarttimeProc(4242, { fs: fsImpl }), 777);
+  assert.deepEqual(letture, ['/proc/4242/stat', '/proc/4242/stat']);
+});
+
+// ---------------------------------------------------------------------------
+// Lock delle definizioni: formato a 5 campi, downgrade 0.9.84 e matrice viva/morta
+// ---------------------------------------------------------------------------
+
+const LOCK_BOOT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const LOCK_BOOT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+function scriviFileLockTmp(t, contenuto) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-def-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, 'fleet.json.lock');
+  fs.writeFileSync(lockPath, contenuto, { mode: 0o600 });
+  return lockPath;
+}
+
+// Replica fedele del parser di lock della 0.9.84:
+//   const parti = testo.trim().split(':');
+//   const pid = Number.parseInt(parti[0], 10);
+//   let nascita = null;
+//   if (parti.length >= 3) { const st = Number(parti[2]); if (Number.isFinite(st)) nascita = st; }
+function parsaCome0984(token) {
+  const parti = String(token).trim().split(':');
+  const pid = Number.parseInt(parti[0], 10);
+  let nascita = null;
+  if (parti.length >= 3) {
+    const st = Number(parti[2]);
+    if (Number.isFinite(st)) nascita = st;
+  }
+  return { pid, nascita };
+}
+
+test('lock definitions: scrittura sempre a 5 campi (procfs e darwin) e downgrade sicuro sul lettore 0.9.84', (t) => {
+  const tokConNascita = costruisciTokenLock({
+    platform: 'linux',
+    hex: '0123456789abcdef',
+    bootIdImpl: () => LOCK_BOOT_A,
+    identitaProcImpl: () => ({ esito: 'presente', nascita: 987654 }),
+  });
+  assert.equal(tokConNascita, `${process.pid}:0123456789abcdef:987654:${LOCK_BOOT_A}:v1-procfs`);
+  assert.equal(tokConNascita.split(':').length, 5);
+
+  const tokSenzaNascita = costruisciTokenLock({
+    platform: 'linux',
+    hex: '0123456789abcdef',
+    bootIdImpl: () => LOCK_BOOT_A,
+    identitaProcImpl: () => ({ esito: 'indeterminata', nascita: null }),
+  });
+  assert.equal(tokSenzaNascita, `${process.pid}:0123456789abcdef:-:${LOCK_BOOT_A}:v1-procfs`);
+  assert.equal(tokSenzaNascita.split(':').length, 5);
+
+  const tokSenzaBoot = costruisciTokenLock({
+    platform: 'darwin',
+    hex: 'fedcba9876543210',
+    bootIdImpl: () => null,
+    identitaProcImpl: () => ({ esito: 'presente', nascita: 1704067200 }),
+  });
+  assert.equal(tokSenzaBoot, `${process.pid}:fedcba9876543210:1704067200:-:v1-darwin`);
+  assert.equal(tokSenzaBoot.split(':').length, 5);
+
+  // Simulazione lettore 0.9.84 su token 0.9.85 CON e SENZA nascita:
+  // con nascita -> legge il numero esatto; senza nascita ('-') -> Number('-') e' NaN -> nascita null (mai 0).
+  assert.deepEqual(parsaCome0984(tokConNascita), { pid: process.pid, nascita: 987654 });
+  assert.deepEqual(parsaCome0984(tokSenzaNascita), { pid: process.pid, nascita: null });
+
+  // Verifica su presa reale di aggiornaDefinizioni (lock su disco durante la trasforma).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-def-lock-real-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const p = path.join(dir, 'fleet.json');
+  atomicWrite(p, {
+    schemaVersion: 1,
+    engines: [{ id: 'sh', command: '/bin/sh', promptMode: 'send-keys' }],
+    cells: [{ id: 'Base', cwd: '/tmp', engine: 'sh' }],
+  });
+  let scritto = null;
+  aggiornaDefinizioni(p, (defs) => {
+    scritto = fs.readFileSync(`${p}.lock`, 'utf8').trim();
+    return defs;
+  });
+  assert.ok(scritto, 'token osservato durante il lock');
+  const parti = scritto.split(':');
+  assert.equal(parti.length, 5);
+  assert.equal(Number(parti[0]), process.pid);
+  assert.match(parti[1], /^[0-9a-f]{16}$/);
+  assert.equal(Number(parti[2]), leggiStarttimeProc(process.pid));
+  assert.ok(parti[3] === '-' || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(parti[3]));
+  assert.equal(parti[4], process.platform === 'darwin' ? 'v1-darwin' : 'v1-procfs');
+});
+
+test('lock definitions: token 5 campi — boot diverso => non vivo; stesso boot + nascita diversa => non vivo; stesso boot + stessa nascita => vivo', (t) => {
+  const miaNascita = leggiStarttimeProc(process.pid);
+  const lockBootDiverso = scriviFileLockTmp(t, `${process.pid}:0123456789abcdef:${miaNascita}:${LOCK_BOOT_A}:v1-procfs\n`);
+  assert.equal(proprietarioVivo(lockBootDiverso, {
+    platform: 'linux',
+    bootIdImpl: () => LOCK_BOOT_B,
+  }), false, 'bootId validi dello stesso contratto e diversi -> non vivo');
+
+  const nascitaDiversa = miaNascita === 1 ? 2 : 1;
+  const lockNascitaDiversa = scriviFileLockTmp(t, `${process.pid}:0123456789abcdef:${nascitaDiversa}:${LOCK_BOOT_A}:v1-procfs\n`);
+  assert.equal(proprietarioVivo(lockNascitaDiversa, {
+    platform: 'linux',
+    bootIdImpl: () => LOCK_BOOT_A,
+  }), false, 'stesso boot + nascita diversa -> non vivo');
+
+  const lockStesso = scriviFileLockTmp(t, `${process.pid}:0123456789abcdef:${miaNascita}:${LOCK_BOOT_A}:v1-procfs\n`);
+  assert.equal(proprietarioVivo(lockStesso, {
+    platform: 'linux',
+    bootIdImpl: () => LOCK_BOOT_A,
+  }), true, 'stesso boot + stessa nascita -> vivo');
+
+  // Boot corrente null: nessuna decisione per boot -> decide la nascita.
+  assert.equal(proprietarioVivo(lockBootDiverso, {
+    platform: 'linux',
+    bootIdImpl: () => null,
+  }), true, 'boot corrente null + stessa nascita -> vivo');
+});
+
+test('lock definitions: token 2/3 campi mantengono la semantica attuale', (t) => {
+  const miaNascita = leggiStarttimeProc(process.pid);
+  const lock2 = scriviFileLockTmp(t, `${process.pid}:0123456789abcdef\n`);
+  assert.equal(proprietarioVivo(lock2), true, '2 campi con pid vivo -> vivo');
+
+  const lock2Morto = scriviFileLockTmp(t, '999999999:0123456789abcdef\n');
+  assert.equal(proprietarioVivo(lock2Morto), false, '2 campi con pid inesistente -> morto');
+
+  const lock3Vivo = scriviFileLockTmp(t, `${process.pid}:0123456789abcdef:${miaNascita}\n`);
+  assert.equal(proprietarioVivo(lock3Vivo), true, '3 campi con stessa nascita -> vivo');
+
+  const lock3Riusato = scriviFileLockTmp(t, `${process.pid}:0123456789abcdef:${miaNascita + 1}\n`);
+  assert.equal(proprietarioVivo(lock3Riusato), false, '3 campi con nascita diversa -> non vivo');
+});
+
+test('lock definitions: forme diverse da 2/3/5 campi, campi malformati e contratti diversi -> mai morte su PID vivo', (t) => {
+  const miaNascita = leggiStarttimeProc(process.pid);
+  const casiConservativi = [
+    `${process.pid}:0123456789abcdef:${miaNascita + 1}:${LOCK_BOOT_A}\n`, // 4 campi (forma non 2/3/5)
+    `${process.pid}:0123456789abcdef:${miaNascita + 1}:${LOCK_BOOT_A}:v1-procfs:extra\n`, // 6 campi
+    `${process.pid}:0123456789abcdef:notanumber:NOT-A-UUID:v1-procfs\n`, // nascita e boot malformati
+    `${process.pid}:0123456789abcdef:-:${LOCK_BOOT_A.toUpperCase()}:v1-procfs\n`, // boot maiuscolo malformato
+    `${process.pid}:0123456789abcdef:1:${LOCK_BOOT_A}:v2-future\n`, // contratto sconosciuto
+    `${process.pid}:0123456789abcdef:1:${LOCK_BOOT_A}:v1-darwin\n`, // contratto diverso (darwin su linux)
+    `${process.pid}:0123456789abcdef:-:${LOCK_BOOT_A}:v1-procfs\n`, // nascita assente ('-') con stesso boot
+  ];
+  for (const raw of casiConservativi) {
+    const f = scriviFileLockTmp(t, raw);
+    const bootNow = raw.includes(':-:') && raw.includes(LOCK_BOOT_A) && !raw.includes(LOCK_BOOT_A.toUpperCase())
+      ? LOCK_BOOT_A
+      : LOCK_BOOT_B;
+    assert.equal(proprietarioVivo(f, {
+      platform: 'linux',
+      bootIdImpl: () => bootNow,
+    }), true, `non deve dichiarare morto un PID vivo per: ${raw.trim()}`);
+  }
+
+  // Verifica esplicita di parsaTokenLock sui campi malformati / forme non canoniche.
+  assert.deepEqual(parsaTokenLock(`${process.pid}:0123456789abcdef:notanumber:BAD:v1-procfs`), {
+    pid: process.pid, nascita: null, bootId: null, contratto: 'v1-procfs', forma: 'v1-5',
+  });
+  assert.deepEqual(parsaTokenLock(`${process.pid}:0123456789abcdef:123:${LOCK_BOOT_A}:v2-future`), {
+    pid: process.pid, nascita: null, bootId: null, contratto: null, forma: 'v1-5',
+  });
+  assert.deepEqual(parsaTokenLock(`${process.pid}:0123456789abcdef:123:${LOCK_BOOT_A}`), {
+    pid: process.pid, nascita: null, bootId: null, contratto: null, forma: 'altro',
+  });
+});
+
+test('lock definitions: lettura propria null/indeterminata -> ripiego kernel, non morte', (t) => {
+  const lock5 = scriviFileLockTmp(t, `${process.pid}:0123456789abcdef:1:${LOCK_BOOT_A}:v1-procfs\n`);
+  assert.equal(proprietarioVivo(lock5, {
+    platform: 'linux',
+    bootIdImpl: () => LOCK_BOOT_A,
+    identitaProcImpl: (pid) => (pid === process.pid
+      ? { esito: 'indeterminata', nascita: null }
+      : { esito: 'presente', nascita: 999999 }),
+  }), true, 'lettura propria indeterminata -> ripiego kernel -> vivo');
+
+  // Stesso ripiego con pid inesistente -> ESRCH -> morto.
+  const lockMorto = scriviFileLockTmp(t, `999999999:0123456789abcdef:1:${LOCK_BOOT_A}:v1-procfs\n`);
+  assert.equal(proprietarioVivo(lockMorto, {
+    platform: 'linux',
+    bootIdImpl: () => LOCK_BOOT_A,
+    identitaProcImpl: () => ({ esito: 'indeterminata', nascita: null }),
+  }), false, 'lettura propria indeterminata con pid morto -> ESRCH -> non vivo');
+});
+
+test('lock definitions: Darwin simulato (execPs + execSysctl) — boot, nascita, indeterminata e cross-contratto', (t) => {
+  const epochSec = 1704067200; // Mon Jan  1 00:00:00 2024 UTC
+  const makeExecPs = (lstart = 'S Mon Jan  1 00:00:00 2024\n') => (bin, args, opts) => {
+    assert.equal(bin, '/bin/ps');
+    assert.equal(opts.env.LC_ALL, 'C');
+    assert.equal(opts.env.TZ, 'UTC');
+    return { status: 0, stdout: lstart };
+  };
+  const makeSysctl = (uuid) => (bin, args) => {
+    assert.equal(bin, '/usr/sbin/sysctl');
+    assert.deepEqual(args, ['-n', 'kern.bootsessionuuid']);
+    return { status: 0, stdout: `${uuid}\n` };
+  };
+
+  const lockDarwin = scriviFileLockTmp(t, `7777:0123456789abcdef:${epochSec}:${LOCK_BOOT_A}:v1-darwin\n`);
+  // Stesso boot, stessa nascita -> vivo
+  assert.equal(proprietarioVivo(lockDarwin, {
+    platform: 'darwin',
+    kill0: () => {},
+    execPs: makeExecPs('S Mon Jan  1 00:00:00 2024\n'),
+    execSysctl: makeSysctl(LOCK_BOOT_A.toUpperCase()),
+  }), true);
+
+  // Stesso boot, nascita diversa -> non vivo
+  assert.equal(proprietarioVivo(lockDarwin, {
+    platform: 'darwin',
+    kill0: () => {},
+    execPs: makeExecPs('S Tue Jan  2 00:00:00 2024\n'),
+    execSysctl: makeSysctl(LOCK_BOOT_A.toUpperCase()),
+  }), false);
+
+  // Boot diverso -> non vivo
+  assert.equal(proprietarioVivo(lockDarwin, {
+    platform: 'darwin',
+    kill0: () => {},
+    execPs: makeExecPs('S Mon Jan  1 00:00:00 2024\n'),
+    execSysctl: makeSysctl(LOCK_BOOT_B.toUpperCase()),
+  }), false);
+
+  // ps fallito (indeterminata) + PID vivo (EPERM) -> vivo (ripiego kernel, mai falso morto)
+  assert.equal(proprietarioVivo(lockDarwin, {
+    platform: 'darwin',
+    kill0: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
+    execPs: () => ({ status: 1, stdout: '', error: new Error('ps timeout') }),
+    execSysctl: makeSysctl(LOCK_BOOT_A.toUpperCase()),
+  }), true);
+
+  // ESRCH provato -> non vivo
+  assert.equal(proprietarioVivo(lockDarwin, {
+    platform: 'darwin',
+    kill0: () => { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; },
+    execPs: () => { throw new Error('ps non deve girare dopo ESRCH'); },
+    execSysctl: makeSysctl(LOCK_BOOT_A.toUpperCase()),
+  }), false);
+
+  // Token v1-procfs letto su Darwin: contratti diversi -> mai confrontati, vivo per kernel.
+  const lockLinuxSuDarwin = scriviFileLockTmp(t, `7777:0123456789abcdef:1:${LOCK_BOOT_A}:v1-procfs\n`);
+  assert.equal(proprietarioVivo(lockLinuxSuDarwin, {
+    platform: 'darwin',
+    kill0: () => {},
+    execPs: makeExecPs(),
+    execSysctl: makeSysctl(LOCK_BOOT_B.toUpperCase()),
+  }), true);
 });

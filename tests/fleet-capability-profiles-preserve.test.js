@@ -50,11 +50,14 @@ function defsBase(extra = {}) {
 
 const PROFILI = { [PROFILO]: { mcp: ['nexuscrew', 'memory'], skills: [], ondemand: [] } };
 
-test('(a) cella con profilo: edit-cell (anche patch vuota) conserva profili e riferimento', async (t) => {
+test('(a) cella con profilo: edit-cell conserva profili e riferimento', async (t) => {
   const w = mondo(t, defsBase({ cell: { capabilityProfile: PROFILO }, top: { capabilityProfiles: PROFILI } }));
   const fleet = await createBuiltinFleet({ home: w.home, fleetDefsPath: w.defsPath, tmuxBin: w.tmuxBin });
-  await fleet.editCell('Dev', {}); // patch vuota: la scrittura avviene comunque
+  // Una patch che non tocca i profili: la scrittura avviene lo stesso. La
+  // patch vuota non arriva più qui, edit-cell la rifiuta (niente da applicare).
+  await fleet.editCell('Dev', { label: 'Con profilo' });
   const onDisk = JSON.parse(fs.readFileSync(w.defsPath, 'utf8'));
+  assert.equal(onDisk.cells[0].label, 'Con profilo', 'la patch deve applicarsi');
   assert.deepEqual(onDisk.capabilityProfiles, PROFILI, 'i profili devono sopravvivere alla scrittura');
   assert.equal(onDisk.cells[0].capabilityProfile, PROFILO, 'il riferimento della cella deve restare');
 });

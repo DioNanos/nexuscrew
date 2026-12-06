@@ -92,3 +92,31 @@ test('R1: la CLI espone il comando: provision di sistema su linux, PIN_PREFIX co
   assert.equal(neg.code, 1, JSON.stringify(neg));
   assert.match(righe.join('\n'), /PIN_PREFIX/);
 });
+
+test('vl-pin: su una piattaforma senza pin locale dice che le celle VL non sono supportate', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-pin-cli-mac-'));
+  t.after(() => { try { fs.rmSync(home, { recursive: true, force: true }); } catch (_) {} });
+  const righe = [];
+  const log = (r) => righe.push(String(r));
+
+  // show: nessun invito al provisioning che li' verrebbe rifiutato.
+  let r = await cliPin.run(['show'], {}, { log, home, piattaforma: 'darwin-arm64' });
+  assert.equal(r.code, 1, JSON.stringify(r));
+  assert.equal(righe.length, 1);
+  assert.match(righe[0], /VL cells via Fleet are not supported on macOS in this version/);
+  assert.doesNotMatch(righe[0], /provision/);
+
+  // provision: rifiuto con la stessa frase, e nessuna scrittura nella home.
+  righe.length = 0;
+  r = await cliPin.run(['provision'], {}, { log, home, piattaforma: 'darwin-arm64' });
+  assert.equal(r.code, 1, JSON.stringify(r));
+  assert.equal(righe.length, 1);
+  assert.equal(righe[0], 'vl-pin: registration refused (PIN_UNCOVERED: VL cells via Fleet are not supported on macOS in this version)');
+  assert.deepEqual(fs.readdirSync(home), []);
+
+  // Su una piattaforma autorizzata l'invito al provisioning resta quello.
+  righe.length = 0;
+  r = await cliPin.run(['show'], {}, { log, home, piattaforma: 'linux-x64' });
+  assert.equal(r.code, 1, JSON.stringify(r));
+  assert.equal(righe[0], 'vl-pin: no local pin registered (on this platform use `nexuscrew vl-pin provision`)');
+});

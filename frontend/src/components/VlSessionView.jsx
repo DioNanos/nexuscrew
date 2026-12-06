@@ -1,6 +1,9 @@
+import { useState } from 'react';
 import { t } from '../lib/i18n.js';
 import { useLang } from '../hooks/useLang.js';
+import { vlHasPrompt } from '../lib/vl-node-detail.js';
 import VlNodeEvents from './VlNodeEvents.jsx';
+import VlPromptComposer from './VlPromptComposer.jsx';
 import Icon from './Icon.jsx';
 import './VlSessionView.css';
 
@@ -8,11 +11,23 @@ import './VlSessionView.css';
 // (VL_NODES_IN_SIDEBAR, 2026-08-06): la scheda del nodo resta per accoppiare
 // e comandare, la conversazione si legge qui, dove la larghezza non spezza il
 // testo a metà parola. Riusa VlNodeEvents (stesso canale in sola lettura),
-// non lo duplica; nessun renderer markdown: prima la sede giusta, poi si
-// guarda cosa resta davvero fastidioso.
+// non lo duplica; aggiunge il compositore di prompt solo quando il
+// nodo dichiara la capacità `prompt` (stessa regola di NodeSheet).
 export default function VlSessionView({ peer, token, onBack, nonCorrente = false }) {
   useLang();
+  const [refreshSignal, setRefreshSignal] = useState(0);
   if (!peer) return null;
+  const route = peer.route || [];
+  const hasPrompt = vlHasPrompt(peer);
+  // Il confine di sessione condiviso da conversazione e compositore: profilo
+  // dichiarato, stato di attacco e generazione del broker.
+  const sessionProfile = peer.session?.profile || '';
+  const sessionAttached = peer.session?.attached === true;
+  const sessionKey = `${sessionProfile}|${sessionAttached}|${peer.generation ?? ''}`;
+  const composerKey = JSON.stringify([
+    peer.ownerInstanceId || '', peer.nodeId || '', route,
+    sessionProfile, sessionAttached, peer.generation ?? '', token || '',
+  ]);
   return (
     <section className="nc-vl-session-view">
       <header className="nc-bar nc-bar-single">
@@ -37,17 +52,36 @@ export default function VlSessionView({ peer, token, onBack, nonCorrente = false
         <VlNodeEvents
           token={token}
           nodeId={peer.nodeId}
-          route={peer.route || []}
-          // Il confine di sessione: profilo dichiarato, attacco e generazione.
-          // Cambia uno dei tre, la conversazione riparte da zero — un cursore
-          // vecchio mostrerebbe eventi di un'altra sessione.
-          sessionKey={`${peer.session?.profile || ''}|${peer.session?.attached === true}|${peer.generation ?? ''}`}
+          route={route}
+          sessionKey={sessionKey}
           // Ultimo dato noto: con il peer non corrente il polling si sospende;
           // quando torna corrente riparte, e per una generazione nuova riparte
           // da zero perche' sessionKey e' cambiato.
           sospeso={nonCorrente}
+          refreshSignal={refreshSignal}
         />
       </div>
+      {hasPrompt && (
+        <div className="nc-vl-session-footer">
+          <VlPromptComposer
+            key={composerKey}
+            token={token}
+            ownerInstanceId={peer.ownerInstanceId ?? null}
+            nodeId={peer.nodeId}
+            route={route}
+            sessionProfile={sessionProfile}
+            sessionAttached={sessionAttached}
+            generation={peer.generation ?? null}
+            online={peer.online === true}
+            nonCorrente={nonCorrente}
+            inflight={peer.inflight ?? null}
+            lastAck={peer.lastAck ?? null}
+            onSent={() => {
+              if (!nonCorrente) setRefreshSignal((n) => n + 1);
+            }}
+          />
+        </div>
+      )}
     </section>
   );
 }

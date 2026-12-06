@@ -72,6 +72,13 @@ loaded and skips activation with an explicit warning when that definition is not
 the one just written. `nexuscrew restart` from the owning HOME activates it
 afterwards.
 
+Do not override `HOME` inside the user unit (`Environment=HOME=...` in
+`nexuscrew.service` or a custom `HOME` in the LaunchAgent plist): lifecycle
+commands (`start`, `stop`, `status`, `boot off`), fleet companion activation,
+and the auto-updater compare the effective `HOME` against the account's system
+home and treat a mismatch as an isolated prefix, skipping service-manager
+operations.
+
 ## Backup and restore
 
 **Settings → Fleet** can export and restore selected cells, system prompts and
@@ -176,6 +183,11 @@ Register the local pin to restore vl root claims on that node:
 (`/usr/bin/flock`, or `/bin/flock` when it resolves to the same file),
 root-owned and not writable by group or others. Removing the pin file revokes
 the consent; nothing re-creates it.
+
+macOS. VL cells driven through the fleet are not supported on macOS in this
+version: there is no local pin there, `nexuscrew vl-pin provision` is refused
+with `PIN_UNCOVERED` and a cell up is refused with the same code.
+`nexuscrew vl-pin show` says so and does not invite a provisioning.
 
 Service guard. The service entry takes a lock on `<pid file>.guard/lock`
 before it judges the pid file, and holds it until the process exits. Refusals

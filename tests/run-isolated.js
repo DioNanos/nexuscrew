@@ -33,14 +33,31 @@ const root = fs.mkdtempSync(path.join(tmpBase, 'nc-'));
 const tmuxRoot = path.join(root, 'tmux');
 fs.mkdirSync(tmuxRoot, { recursive: true, mode: 0o700 });
 const bootstrap = path.join(__dirname, 'isolated-home.cjs');
-const testFiles = fs.readdirSync(__dirname)
-  .filter((name) => name.endsWith('.test.js'))
-  .sort()
-  .map((name) => path.join(__dirname, name));
+const vlPinPreload = path.join(__dirname, 'helpers', 'vl-host-pin-preload.cjs');
+const hasVlPinPreload = fs.existsSync(vlPinPreload);
+// Official single-file entrypoint too: `node tests/run-isolated.js tests/x.test.js`
+// runs ONLY the requested file(s) with the same HOME/TMPDIR isolation and leak
+// containment as the full suite (arguments replace the default file list).
+const cliArgs = process.argv.slice(2);
+const testFiles = cliArgs.length
+  ? cliArgs
+  : fs.readdirSync(__dirname)
+    .filter((name) => name.endsWith('.test.js'))
+    .sort()
+    .map((name) => path.join(__dirname, name));
 
 async function main() {
+  const existingNodeOptions = String(process.env.NODE_OPTIONS || '').trim();
+  const preloadArg = /\s/.test(vlPinPreload) ? JSON.stringify(vlPinPreload) : vlPinPreload;
+  const preloadFlag = `--require ${preloadArg}`;
+  const childNodeOptions = hasVlPinPreload
+    ? (existingNodeOptions.includes(vlPinPreload)
+      ? existingNodeOptions
+      : [existingNodeOptions, preloadFlag].filter(Boolean).join(' '))
+    : existingNodeOptions;
   const childEnv = {
     ...process.env,
+    ...(childNodeOptions ? { NODE_OPTIONS: childNodeOptions } : {}),
     NEXUSCREW_TEST_HOME_ROOT: root,
     NEXUSCREW_TEST_TMUX_ROOT: tmuxRoot,
     NEXUSCREW_AUTO_UPDATE: '0',
@@ -69,10 +86,12 @@ async function main() {
   // suite e sparisce con lei.
   const battito = path.join(root, 'progress.tap');
   const child = spawn(process.execPath, [
-    '--require', bootstrap, '--test', `--test-concurrency=${concurrency}`,
+    '--require', bootstrap,
+    ...(hasVlPinPreload ? ['--require', vlPinPreload] : []),
+    '--test', `--test-concurrency=${concurrency}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout',
     '--test-reporter=tap', `--test-reporter-destination=${battito}`,
-    ...process.argv.slice(2), ...testFiles,
+    ...testFiles,
   ], {
     cwd: path.join(__dirname, '..'),
     env: childEnv,

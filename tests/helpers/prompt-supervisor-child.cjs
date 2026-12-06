@@ -1,6 +1,6 @@
 'use strict';
 // Supervisore REALE (cell-exec main) in un processo distinto, per le prove
-// end-to-end dello strato 2c: stesso lease-client, stesso fence di generazione,
+// end-to-end della consegna dei prompt: stesso lease-client, stesso fence di generazione,
 // stessa scrittura del record canonico. Si pilota da stdin (una riga per
 // comando) e riferisce su stdout (JSON per riga). Tutto in un mondo isolato:
 // il child finto non digita in nessun terminale e il tmux e' uno stub.

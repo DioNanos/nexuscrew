@@ -14,9 +14,13 @@ const launchTarget = require('../lib/fleet/launch-target.js');
 const W = require('./helpers/launch-world.js');
 
 const FIGLIO = path.join(__dirname, 'helpers', 'launch-crash-child.cjs');
+// Il figlio fa da demone sul mondo, ma non e' un worker della suite: il
+// precarico con cui l'harness consegna l'eccezione al rifiuto del socket gli
+// arriva solo se lo si passa qui, con --require.
+const PRECARICO_FIGLIO = path.join(__dirname, 'helpers', 'launch-crash-preload.cjs');
 
 function muoreAl(descr, spec) {
-  const r = spawnSync(process.execPath, [FIGLIO, JSON.stringify({ descr, ...spec })], {
+  const r = spawnSync(process.execPath, ['--require', PRECARICO_FIGLIO, FIGLIO, JSON.stringify({ descr, ...spec })], {
     encoding: 'utf8', timeout: 60000,
   });
   return r;

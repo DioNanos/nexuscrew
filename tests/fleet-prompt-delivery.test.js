@@ -687,7 +687,7 @@ test('up kimi.native senza record canonico: unknown onesto e IMMEDIATO, sessione
   } finally { w.cleanup(); }
 });
 
-// ── 0.9.80 strato 2c: `up` risponde subito dal canonico ─────────────────────
+// ── `up` risponde subito dal canonico ─────────────────────
 test('up con finestra di report dichiarata 120 s e nessun record: risposta immediata, unknown, nessuna attesa', async () => {
   const w = makeManagedWorld({ client: 'kimi', provider: 'native', delivery: '', readyWaitMs: 120000 });
   try {
@@ -740,7 +740,7 @@ test('up: l\'osservazione MCP gia\' nota alla risposta si conserva; se non nota 
   } finally { ignoto.cleanup(); }
 });
 
-// ── 0.9.80 strato 2c: osservatore diagnostico del terminale ─────────────────
+// ── Osservatore diagnostico del terminale ─────────────────
 const { createDiagnostics, sanitizeMeta } = require('../lib/diagnostics/store.js');
 const { finche } = require('./helpers/prompt-canonico.js');
 const { scriviRecordPrompt: scriviRecordCanale } = require('../lib/files/activity.js');
@@ -2112,7 +2112,7 @@ test('cellStatus: terminal del lancio corrente esposto (reason+ts), assente senz
 });
 
 // ===========================================================================
-// 7b. Correzioni dello strato 1: il lettore della diagnosi
+// Il lettore della diagnosi
 //     terminale e' LEGATO ALL'AUTORITA' DEL LANCIO CORRENTE (registro del
 //     runtime: in memoria + su file FUORI dalla directory di sessione). Una
 //     pubblicazione fallita del selettore non trasforma il record del lancio

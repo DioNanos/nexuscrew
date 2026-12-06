@@ -26,6 +26,10 @@ const NS = '4026531836';
 const LID = 'ab'.repeat(8);
 const ALTRO_LID = 'cd'.repeat(8);
 const FIGLIO = path.join(__dirname, 'helpers', 'launch-crash-child.cjs');
+// Il figlio fa da demone sul mondo, ma non e' un worker della suite: il
+// precarico con cui l'harness consegna l'eccezione al rifiuto del socket gli
+// arriva solo se lo si passa qui, con --require.
+const PRECARICO_FIGLIO = path.join(__dirname, 'helpers', 'launch-crash-preload.cjs');
 
 // Mondo con record prepared di QUESTO lancio (come lo lascia un crash fra
 // prepared e la creazione): la pratica aperta da riconciliare.
@@ -357,7 +361,9 @@ test('T81 POST: la risposta non porta path ne\' testo, solo enum e backup', asyn
 test('T82 vl: crash reale al broker, POST riconcilia col launchId del record', async (t) => {
   const d = W.scriviMondo({ famiglia: 'vl' });
   t.after(() => W.pulisci(d));
-  const c = spawnSync(process.execPath, [FIGLIO, JSON.stringify({ descr: d, crash: { dove: 'issue' } })], { encoding: 'utf8', timeout: 60000 });
+  const c = spawnSync(process.execPath,
+    ['--require', PRECARICO_FIGLIO, FIGLIO, JSON.stringify({ descr: d, crash: { dove: 'issue' } })],
+    { encoding: 'utf8', timeout: 60000 });
   assert.equal(c.signal, 'SIGKILL', `${c.stdout} ${c.stderr}`);
   const letto = launchTarget.leggi(d.filesRoot, d.sessione);
   assert.equal(letto.record.phase, 'prepared');

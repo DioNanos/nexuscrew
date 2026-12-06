@@ -11,6 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const host = require('../lib/fleet/vl-host-stop.js');
+const processIdentity = require('../lib/fleet/process-identity.js');
 
 const CAP = 'host_stop_v1';
 const ROOT_ATTESA = (rec) => rec.serverRoot;
@@ -603,3 +604,16 @@ process.stdout.write(JSON.stringify(base) + '\\n');
   }
 });
 
+
+
+test('identita nodo: vl-host-stop delega al contratto unico e resta Linux-only', () => {
+  const UUID = '12345678-1234-4abc-8def-123456789abc';
+  const fsImpl = {
+    readFileSync(p) { if (p === '/proc/sys/kernel/random/boot_id') return `${UUID}\n`; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+    statSync(p) { if (p === '/proc/self/ns/pid') return { ino: 4026531836 }; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+  };
+  assert.equal(host.bootIdKernel(fsImpl), UUID);
+  assert.deepEqual(host.identitaNodoKernel(fsImpl), processIdentity.identitaNodoKernel({ platform: 'linux', fs: fsImpl }));
+  assert.equal(host.bootIdKernel({ platform: 'darwin', fs: fsImpl }), null);
+  assert.equal(host.identitaNodoKernel({ platform: 'darwin', fs: fsImpl }), null);
+});

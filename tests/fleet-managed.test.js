@@ -237,6 +237,132 @@ test('managed matrix: Z.AI su Claude e codex-vl (Responses nativo); Ollama Cloud
   }
 });
 
+// Z.AI on Claude Code. The catalog default and the selectable models come
+// from one constant each: the catalog entry and its two legacy profiles must
+// never diverge.
+const ZAI_CLAUDE_PROFILE_IDS = ['claude.zai', 'claude.zai-a', 'claude.zai-p'];
+
+// Resolves a Claude engine against an isolated HOME. The caller gets the
+// composed engine only when the launch would be accepted.
+function claudeLaunch(id, managed, cell = {}, env = {}) {
+  const home = tmp();
+  try {
+    fakeClient(home, 'claude');
+    const r = resolveManagedEngine({ id, label: id, managed }, cell, { home, env });
+    assert.equal(r.ok, true, r.ok ? '' : r.reason);
+    return r.engine;
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+}
+
+// A Z.AI engine, with its credential already in the environment.
+function zaiClaudeLaunch(managed, cell = {}, env = { ZAI_API_KEY: 'synthetic' }) {
+  return claudeLaunch('claude.zai', managed, cell, env);
+}
+
+function hasToolSearch(engine) {
+  return Object.hasOwn(engine.env, 'ENABLE_TOOL_SEARCH');
+}
+
+function modelArg(engine) {
+  const i = engine.args.indexOf('--model');
+  assert.ok(i >= 0, '--model is on the command line');
+  return engine.args[i + 1];
+}
+
+test('Z.AI on Claude: the catalog entry defaults to glm-5.4[1m] and keeps the older models selectable', () => {
+  const entry = CATALOG.find((p) => p.id === 'claude.zai');
+  assert.equal(entry.model, 'glm-5.4[1m]');
+  assert.deepEqual(entry.models, ['glm-5.4[1m]', 'glm-5.3[1m]', 'glm-5.2[1m]', 'glm-5.3-flash']);
+});
+
+test('Z.AI on Claude: the two legacy profiles share the default and the list of the catalog entry', () => {
+  const entry = CATALOG.find((p) => p.id === 'claude.zai');
+  for (const id of ZAI_CLAUDE_PROFILE_IDS.slice(1)) {
+    const legacy = CATALOG.find((p) => p.id === id);
+    assert.equal(legacy.model, entry.model, `${id} follows the same default`);
+    assert.deepEqual(legacy.models, entry.models, `${id} offers the same models`);
+  }
+});
+
+test('Z.AI on Claude: an engine that declares no model launches with the catalog default', () => {
+  const engine = zaiClaudeLaunch({ client: 'claude', provider: 'zai' });
+  assert.equal(modelArg(engine), 'glm-5.4[1m]');
+  assert.equal(engine.env.ANTHROPIC_MODEL, 'glm-5.4[1m]');
+  for (const [profile, envKey] of [['a', 'ZAI_API_KEY_A'], ['p', 'ZAI_API_KEY_P']]) {
+    const legacy = zaiClaudeLaunch({ client: 'claude', provider: 'zai', credentialProfile: profile }, {}, { [envKey]: 'synthetic' });
+    assert.equal(modelArg(legacy), 'glm-5.4[1m]', `legacy profile ${profile}`);
+  }
+});
+
+test('Z.AI on Claude: an explicit model is never rewritten', () => {
+  // A key that must stay on an older model declares it next to its own env name.
+  const pinned = normalizeManagedSpec({ client: 'claude', provider: 'zai', envKey: 'ZAI_API_KEY_ALT', model: 'glm-5.3' });
+  assert.deepEqual(pinned, { client: 'claude', provider: 'zai', model: 'glm-5.3', permissionPolicy: 'unsafe', envKey: 'ZAI_API_KEY_ALT' });
+  assert.equal(normalizeManagedSpec({ client: 'claude', provider: 'zai', model: 'glm-5.3[1m]' }).model, 'glm-5.3[1m]');
+  const engine = zaiClaudeLaunch({ client: 'claude', provider: 'zai', envKey: 'ZAI_API_KEY_ALT', model: 'glm-5.3' }, {}, { ZAI_API_KEY_ALT: 'synthetic' });
+  assert.equal(modelArg(engine), 'glm-5.3');
+  // The model chosen for the cell wins over the engine's.
+  const overridden = zaiClaudeLaunch({ client: 'claude', provider: 'zai', model: 'glm-5.4[1m]' }, { id: 'Probe', model: 'glm-5.3[1m]' });
+  assert.equal(modelArg(overridden), 'glm-5.3[1m]');
+});
+
+test('Z.AI on Claude: the context window handed to the client is the one the provider declares', () => {
+  // This pins today's behavior: the zai provider declares 1000000 for every
+  // model. It is not a measurement of the real window of any model.
+  const engine = zaiClaudeLaunch({ client: 'claude', provider: 'zai', model: 'glm-5.4[1m]' });
+  assert.equal(engine.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '1000000');
+  assert.equal(engine.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '1000000');
+});
+
+// Z.AI on Claude Code. The provider's endpoint refuses, on these models, a tool
+// result whose content is only tool references, and tool search makes the CLI
+// send that form. The `[1m]` suffix is the CLI's window flag: same model.
+const ZAI_CLAUDE_TOOL_REFERENCE_REFUSED = ['glm-5.3', 'glm-5.2', 'glm-5.1', 'glm-5'];
+
+test('Z.AI on Claude: tool search is switched off on the models that refuse tool references', () => {
+  for (const id of ZAI_CLAUDE_TOOL_REFERENCE_REFUSED) {
+    for (const model of [id, `${id}[1m]`]) {
+      assert.equal(zaiClaudeLaunch({ client: 'claude', provider: 'zai', model }).env.ENABLE_TOOL_SEARCH, 'false', model);
+    }
+  }
+  // The model chosen for the cell is the one that decides.
+  const chosen = zaiClaudeLaunch({ client: 'claude', provider: 'zai', model: 'glm-5.4[1m]' }, { id: 'Probe', model: 'glm-5.3[1m]' });
+  assert.equal(chosen.env.ENABLE_TOOL_SEARCH, 'false');
+});
+
+test('Z.AI on Claude: tool search is left alone on glm-5.3-flash', () => {
+  assert.equal(hasToolSearch(zaiClaudeLaunch({ client: 'claude', provider: 'zai', model: 'glm-5.3-flash' })), false);
+});
+
+test('Z.AI on Claude: tool search is left alone on glm-5.4', () => {
+  const engines = [
+    zaiClaudeLaunch({ client: 'claude', provider: 'zai', model: 'glm-5.4[1m]' }),
+    zaiClaudeLaunch({ client: 'claude', provider: 'zai', model: 'glm-5.4' }),
+    zaiClaudeLaunch({ client: 'claude', provider: 'zai' }),
+  ];
+  for (const engine of engines) assert.equal(hasToolSearch(engine), false, modelArg(engine));
+});
+
+test('Z.AI on Claude: the legacy profiles switch tool search off too', () => {
+  for (const [profile, envKey] of [['a', 'ZAI_API_KEY_A'], ['p', 'ZAI_API_KEY_P']]) {
+    const legacy = zaiClaudeLaunch({ client: 'claude', provider: 'zai', credentialProfile: profile, model: 'glm-5.2[1m]' }, {}, { [envKey]: 'synthetic' });
+    assert.equal(legacy.env.ENABLE_TOOL_SEARCH, 'false', `legacy profile ${profile}`);
+  }
+});
+
+test('Claude on another provider keeps its tool search setting with the same model id', () => {
+  const engine = claudeLaunch('claude.ollama', { client: 'claude', provider: 'ollama', model: 'glm-5.3[1m]' });
+  assert.equal(hasToolSearch(engine), false);
+});
+
+test('Z.AI on Claude: a tool search value declared by the engine wins over the composed one', () => {
+  // The engine declares the name in envPassthrough: the declared value is
+  // resolved after the provider branch, so it is the last word.
+  const managed = { client: 'claude', provider: 'zai', model: 'glm-5.3[1m]', envPassthrough: ['ENABLE_TOOL_SEARCH'] };
+  const engine = zaiClaudeLaunch(managed, {}, { ZAI_API_KEY: 'synthetic', ENABLE_TOOL_SEARCH: 'true' });
+  assert.equal(engine.env.ENABLE_TOOL_SEARCH, 'true');
+});
+
 test('Ollama Direct discovery: usa la shortlist TOP disponibile e filtra garbage', async () => {
   const models = await discoverOllamaModels({
     noCache: true,

@@ -94,9 +94,9 @@ function creaMondo() {
     root, home, filesRoot, defsPath, defs, cwd, tmuxd, tmuxHome, socket, tmuxEnv,
     prevTmuxTmpdir, prevLcCtype, broker,
     runtimeAperti: [],
-    apriRuntime() {
+    apriRuntime(extraCfg = {}) {
       const rt = createBuiltinRuntime({
-        cfg: { activityHooks: false, launchReadyMs: 0, filesRoot, log: () => {}, vlLaunchCooldownMs: 0, env: {} },
+        cfg: { activityHooks: false, launchReadyMs: 0, filesRoot, log: () => {}, vlLaunchCooldownMs: 0, env: {}, ...extraCfg },
         home,
         defsPath,
         tmuxBin: TMUX,
@@ -286,5 +286,47 @@ test('T9: restart sul runtime senza canali — down riuscito e poi rilancio con 
     assert.equal(dopo.stato, 'presente', 'il rilancio scrive il suo record');
     assert.notEqual(dopo.record.launchId, prima.record.launchId,
       'il record dopo il restart e` del lancio NUOVO');
+  });
+});
+
+test('riagganciaCanale su Darwin simulato usa processIdentity.identitaNodo (darwin-host) e rifiuta mismatch platform', async (t) => {
+  if (sh(['-V'], { ...process.env, TMUX: '' }).status !== 0) { t.skip('tmux di sistema non disponibile'); return; }
+  await nelMondo(t, async (w) => {
+    const bootDarwin = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const epochByPid = new Map();
+    const darwinIdentity = {
+      identitaNodo: () => ({ bootId: bootDarwin, pidNamespaceInode: 'darwin-host' }),
+      bootIdNodo: () => bootDarwin,
+      leggiIdentitaProc: (pid) => {
+        if (!epochByPid.has(pid)) epochByPid.set(pid, 1704067200 + epochByPid.size * 10);
+        return { esito: 'presente', nascita: epochByPid.get(pid) };
+      },
+      leggiStarttimeProc: (pid) => {
+        if (!epochByPid.has(pid)) epochByPid.set(pid, 1704067200 + epochByPid.size * 10);
+        return epochByPid.get(pid);
+      },
+    };
+    const darwinCfg = { platform: 'darwin', processIdentity: darwinIdentity };
+
+    const a = w.apriRuntime(darwinCfg);
+    const up = await a.up(CELLA);
+    assert.equal(up.ok, true, `up su Darwin simulato: ${JSON.stringify(up)}`);
+    const prima = w.leggiRecord();
+    assert.equal(prima.stato, 'presente');
+    assert.equal(prima.record.pidNs, 'darwin-host');
+    assert.equal(prima.record.bootId, bootDarwin);
+    assert.deepEqual(prima.record.identity, { v: 1, platform: 'darwin', unit: 'epoch-sec' });
+    await a.shutdown();
+
+    // Un runtime Linux non deve riagganciare un record marcato darwin.
+    const bLinux = w.apriRuntime({ platform: 'linux' });
+    await rifiutaDownSenzaRiaggancio(w, bLinux);
+
+    // Un runtime Darwin con stesso bootId e darwin-host riaggancia e ferma pulito.
+    const bDarwin = w.apriRuntime(darwinCfg);
+    const down = await bDarwin.down(CELLA);
+    assert.equal(down.ok, true, `down su Darwin simulato dopo riaggancio: ${JSON.stringify(down)}`);
+    assert.equal(w.hasSession(), false);
+    assert.equal(w.leggiRecord().stato, 'assente');
   });
 });

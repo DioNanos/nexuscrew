@@ -6,8 +6,11 @@ const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
 const {
-  readPidfile, writePidfile, pidOwnership, pidExists, isAlive, cleanStale, killPidfile, removePidfile,
-  currentUid, readCmdline, probeProcessStart, hasSchemaMarker, checkSchemaMarker, schemaMarkerPath,
+  readPidfile, writePidfile, pidOwnership, pidExists, isAlive, isAttributable,
+  cleanStale, killPidfile, removePidfile, inspectPidfile,
+  currentUid, readCmdline, probeProcessStart, readProcessStartV2, readBootId, readBootIdV2,
+  isValidProcessStartV2, compareProcessStartV2,
+  hasSchemaMarker, checkSchemaMarker, schemaMarkerPath,
 } = require('../lib/cli/pidfile.js');
 
 function tmpPid() {
@@ -800,4 +803,378 @@ test('killPidfile: nascita attestata e ora illeggibile => rinuncia, nessun segna
     'nessun segnale distruttivo deve essere partito');
   assert.ok(fs.existsSync(p), 'il pidfile resta: non sappiamo se sia stale');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// Rappresentazione additiva v2 (processStartV2 / bootIdV2) e compatibilita' legacy
+// ---------------------------------------------------------------------------
+
+test('writePidfile: scrive processStartV2 e bootIdV2 additivi senza alterare processStart linux', () => {
+  const p = tmpPid();
+  try {
+    writePidfile(p, process.pid, 'node nexuscrew serve');
+    const meta = readPidfile(p);
+    assert.match(meta.processStart, /^linux:\d+$/, 'processStart legacy resta linux:<ticks>');
+    assert.equal(isValidProcessStartV2(meta.processStartV2), true, 'processStartV2 valido e presente');
+    assert.equal(meta.processStartV2.v, 1);
+    assert.equal(meta.processStartV2.platform, process.platform);
+    assert.equal(`linux:${meta.processStartV2.value}`, meta.processStart);
+    const bootKernel = readBootId();
+    if (bootKernel) {
+      assert.equal(meta.bootIdV2, bootKernel, 'bootIdV2 riflette il boot id del nodo');
+    }
+    assert.equal(meta.bootId, undefined, 'bootId legacy di servizio resta assente senza argomento service');
+  } finally {
+    fs.rmSync(path.dirname(p), { recursive: true, force: true });
+  }
+});
+
+test('writePidfile: extra non puo\' iniettare processStartV2 o bootIdV2', () => {
+  const p = tmpPid();
+  const pNull = tmpPid();
+  try {
+    const forgedStart = { v: 1, platform: 'darwin', value: 1111111111 };
+    const forgedBoot = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    writePidfile(p, process.pid, 'node test-v2-reserved', {
+      processStartV2: forgedStart,
+      bootIdV2: forgedBoot,
+      campoInnocuo: 'ok',
+    });
+    const meta = readPidfile(p);
+    assert.notDeepEqual(meta.processStartV2, forgedStart, 'processStartV2 forgiato non vince');
+    assert.equal(meta.processStartV2.platform, process.platform);
+    assert.notEqual(meta.bootIdV2, forgedBoot, 'bootIdV2 forgiato non vince');
+    assert.equal(meta.campoInnocuo, 'ok');
+
+    // Anche quando i probe V2 tornano null, extra non riesce a scrivere i campi riservati.
+    writePidfile(pNull, process.pid, 'node test-v2-null', {
+      processStartV2: forgedStart,
+      bootIdV2: forgedBoot,
+    }, null, {
+      readProcessStartV2Impl: () => null,
+      readBootIdV2Impl: () => null,
+    });
+    const metaNull = readPidfile(pNull);
+    assert.equal(metaNull.processStartV2, undefined, 'processStartV2 resta assente se non letto da codice fidato');
+    assert.equal(metaNull.bootIdV2, undefined, 'bootIdV2 resta assente se non letto da codice fidato');
+  } finally {
+    fs.rmSync(path.dirname(p), { recursive: true, force: true });
+    fs.rmSync(path.dirname(pNull), { recursive: true, force: true });
+  }
+});
+
+test('legacy linux:<jiffies> senza V2: match e mismatch mantengono esattamente la semantica attuale', () => {
+  const pMatch = tmpPid();
+  const pMismatch = tmpPid();
+  try {
+    const record = { pid: 424242, cmd: 'node nexuscrew serve', processStart: 'linux:123', uid: currentUid() };
+    fs.writeFileSync(pMatch, `${JSON.stringify(record)}\n`);
+    const segnaliMatch = [];
+    const rMatch = killPidfile(pMatch, 'SIGTERM', {
+      killImpl: (_pid, sig) => { segnaliMatch.push(sig); },
+      readCmdlineImpl: () => 'node nexuscrew serve',
+      readProcessStartImpl: () => 'linux:123',
+    });
+    assert.equal(rMatch.killed, true);
+    assert.deepEqual(segnaliMatch, [0, 'SIGTERM']);
+    assert.equal(fs.existsSync(pMatch), false);
+
+    fs.writeFileSync(pMismatch, `${JSON.stringify(record)}\n`);
+    const insMismatch = inspectPidfile(pMismatch, {
+      killImpl: () => {},
+      readProcessStartImpl: () => 'linux:999',
+    });
+    assert.equal(insMismatch.state, 'stale');
+    assert.equal(insMismatch.proof, 'birth');
+    assert.equal(isAlive(record, {
+      killImpl: () => {},
+      readCmdlineImpl: () => 'node nexuscrew serve',
+      readProcessStartImpl: () => 'linux:999',
+    }), false);
+    const segnaliMismatch = [];
+    const rMismatch = killPidfile(pMismatch, 'SIGTERM', {
+      killImpl: (_pid, sig) => { segnaliMismatch.push(sig); },
+      readCmdlineImpl: () => 'node nexuscrew serve',
+      readProcessStartImpl: () => 'linux:999',
+    });
+    assert.equal(rMismatch.killed, false);
+    assert.equal(rMismatch.reason, 'pid reuse (start mismatch)');
+    assert.deepEqual(segnaliMismatch, [0]);
+    assert.equal(fs.existsSync(pMismatch), false, 'linux:<jiffies> mismatch continua a rimuovere il pidfile stale');
+  } finally {
+    fs.rmSync(path.dirname(pMatch), { recursive: true, force: true });
+    fs.rmSync(path.dirname(pMismatch), { recursive: true, force: true });
+  }
+});
+
+test('legacy ps:<lstart> senza V2: mismatch NON rimuove il pidfile e rifiuta con motivo esplicito', () => {
+  const p = tmpPid();
+  try {
+    const record = {
+      pid: 424242,
+      cmd: 'node nexuscrew serve',
+      processStart: 'ps:Thu Jan  1 00:00:00 1970',
+      uid: currentUid(),
+    };
+    fs.writeFileSync(p, `${JSON.stringify(record)}\n`);
+    const before = fs.readFileSync(p, 'utf8');
+    const impl = {
+      killImpl: (_pid, sig) => { if (sig !== 0) throw new Error(`unexpected signal ${sig}`); },
+      readCmdlineImpl: () => 'node nexuscrew serve',
+      readProcessStartImpl: () => 'ps:Thu Jan  1 01:00:00 1970',
+    };
+
+    const ins = inspectPidfile(p, impl);
+    assert.equal(ins.state, 'indeterminate', 'legacy ps: mismatch non dichiara stale');
+    assert.equal(ins.reason, 'legacy-start-mismatch');
+
+    assert.equal(isAlive(record, impl), true, 'legacy ps: mismatch non dichiara morto un vivo');
+    assert.equal(cleanStale(p, impl), false, 'cleanStale conserva il pidfile legacy ps:');
+    assert.equal(fs.existsSync(p), true);
+
+    const segnali = [];
+    const r = killPidfile(p, 'SIGTERM', {
+      ...impl,
+      killImpl: (_pid, sig) => { segnali.push(sig); },
+    });
+    assert.equal(r.killed, false);
+    assert.equal(r.reason, 'legacy start mismatch (refusing)');
+    assert.deepEqual(segnali, [0], 'nessun segnale distruttivo su legacy ps: mismatch');
+    assert.equal(fs.existsSync(p), true, 'il pidfile legacy ps: NON viene rimosso');
+    assert.equal(fs.readFileSync(p, 'utf8'), before);
+  } finally {
+    fs.rmSync(path.dirname(p), { recursive: true, force: true });
+  }
+});
+
+test('V2 mismatch (stessa platform e versione): rimuove e rifiuta come riuso PID', () => {
+  const p = tmpPid();
+  try {
+    const record = {
+      pid: 424242,
+      cmd: 'node nexuscrew serve',
+      processStart: 'ps:Thu Jan  1 00:00:00 1970',
+      processStartV2: { v: 1, platform: 'darwin', value: 1704067200 },
+      uid: currentUid(),
+    };
+    fs.writeFileSync(p, `${JSON.stringify(record)}\n`);
+    const segnali = [];
+    const impl = {
+      killImpl: (_pid, sig) => { segnali.push(sig); },
+      readCmdlineImpl: () => 'node nexuscrew serve',
+      readProcessStartV2Impl: () => ({ v: 1, platform: 'darwin', value: 1704067999 }),
+    };
+
+    const ins = inspectPidfile(p, impl);
+    assert.equal(ins.state, 'stale');
+    assert.equal(ins.proof, 'birth');
+    assert.equal(isAlive(record, impl), false);
+
+    const r = killPidfile(p, 'SIGTERM', impl);
+    assert.equal(r.killed, false);
+    assert.equal(r.reason, 'pid reuse (start mismatch)');
+    assert.deepEqual(segnali.filter((s) => s !== 0), [], 'nessun segnale distruttivo su V2 mismatch');
+    assert.equal(fs.existsSync(p), false, 'V2 mismatch rimuove il pidfile stale');
+  } finally {
+    fs.rmSync(path.dirname(p), { recursive: true, force: true });
+  }
+});
+
+test('meta con entrambi V2 e legacy: se V2 coincide e legacy differisce, V2 vince e non segnala riuso', async () => {
+  // Caso 1: con seam espliciti (platform darwin, legacy ps: diverso ma V2 identico)
+  const pSeam = tmpPid();
+  try {
+    const v2 = { v: 1, platform: 'darwin', value: 1704067200 };
+    const record = {
+      pid: 424242,
+      cmd: 'node nexuscrew serve',
+      processStart: 'ps:Mon Jan  1 01:00:00 2024',
+      processStartV2: v2,
+      uid: currentUid(),
+    };
+    fs.writeFileSync(pSeam, `${JSON.stringify(record)}\n`);
+    const segnali = [];
+    const impl = {
+      killImpl: (_pid, sig) => { segnali.push(sig); },
+      readCmdlineImpl: () => 'node nexuscrew serve',
+      readProcessStartImpl: () => 'ps:Mon Jan  1 09:00:00 2024',
+      readProcessStartV2Impl: () => ({ v: 1, platform: 'darwin', value: 1704067200 }),
+    };
+    assert.equal(inspectPidfile(pSeam, impl).state, 'alive');
+    assert.equal(isAlive(record, impl), true);
+    assert.equal(isAttributable(record, impl), true);
+    const r = killPidfile(pSeam, 'SIGTERM', impl);
+    assert.equal(r.killed, true, 'V2 coincide: il kill riesce nonostante il legacy diverso');
+    assert.deepEqual(segnali.slice(-2), [0, 'SIGTERM']);
+    assert.equal(fs.existsSync(pSeam), false);
+  } finally {
+    fs.rmSync(path.dirname(pSeam), { recursive: true, force: true });
+  }
+
+  // Caso 2: processo reale Linux senza seam, legacy alterato ma V2 reale
+  const child = figlioCheTieneIlNumero();
+  await figlioPronto(child);
+  const pReal = tmpPid();
+  try {
+    const realV2 = readProcessStartV2(child.pid);
+    assert.ok(isValidProcessStartV2(realV2), 'precondizione: V2 reale leggibile');
+    fs.writeFileSync(pReal, `${JSON.stringify({
+      pid: child.pid,
+      cmd: readCmdline(child.pid),
+      processStart: 'linux:1',
+      processStartV2: realV2,
+      uid: currentUid(),
+    })}\n`);
+    assert.equal(inspectPidfile(pReal).state, 'alive', 'V2 reale prevale sul legacy discordante');
+    const r = killPidfile(pReal, 'SIGTERM');
+    assert.equal(r.killed, true, 'V2 reale consente il kill senza falsi riusi');
+    await aspettaExit(child);
+  } finally {
+    child.kill('SIGKILL');
+    await aspettaExit(child);
+    fs.rmSync(path.dirname(pReal), { recursive: true, force: true });
+  }
+});
+
+test('V2 non confronta mai tra platform o versioni diverse', () => {
+  const linuxV2 = { v: 1, platform: 'linux', value: 1704067200 };
+  const darwinV2 = { v: 1, platform: 'darwin', value: 1704067200 };
+  const futureV2 = { v: 2, platform: 'darwin', value: 1704067200 };
+  assert.equal(compareProcessStartV2(darwinV2, linuxV2), 'not-comparable');
+  assert.equal(compareProcessStartV2(darwinV2, futureV2), 'not-comparable');
+  assert.equal(compareProcessStartV2(futureV2, darwinV2), 'not-comparable');
+
+  const p = tmpPid();
+  try {
+    fs.writeFileSync(p, `${JSON.stringify({
+      pid: 424242,
+      cmd: 'node nexuscrew serve',
+      processStart: 'ps:Mon Jan  1 00:00:00 2024',
+      processStartV2: darwinV2,
+      uid: currentUid(),
+    })}\n`);
+    const impl = {
+      killImpl: (_pid, sig) => { if (sig !== 0) throw new Error(`unexpected signal ${sig}`); },
+      readCmdlineImpl: () => 'node nexuscrew serve',
+      readProcessStartV2Impl: () => linuxV2,
+    };
+    const ins = inspectPidfile(p, impl);
+    assert.equal(ins.state, 'indeterminate');
+    assert.equal(ins.reason, 'start-not-comparable');
+    const r = killPidfile(p, 'SIGTERM', impl);
+    assert.equal(r.killed, false);
+    assert.match(r.reason, /unverifiable/);
+    assert.equal(fs.existsSync(p), true, 'platform non comparabili non rimuovono il pidfile');
+  } finally {
+    fs.rmSync(path.dirname(p), { recursive: true, force: true });
+  }
+});
+
+test('Darwin simulato: execPs con stesso epoch sotto TZ diverse produce lo stesso processStartV2 e bootIdV2 da sysctl', () => {
+  const epochSec = 1704067200; // Mon Jan  1 00:00:00 2024 UTC
+  const bootUuidUpper = 'A1B2C3D4-E5F6-4789-ABCD-0123456789AB';
+  const bootUuidLower = bootUuidUpper.toLowerCase();
+  const altroBootLower = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const prevTz = process.env.TZ;
+
+  const makeExecPs = (seenEnvs, state = 'S') => (bin, args, opts) => {
+    assert.equal(bin, '/bin/ps');
+    assert.deepEqual(args, ['-p', '5150', '-o', 'state=,lstart=']);
+    assert.equal(opts.env.LC_ALL, 'C');
+    assert.equal(opts.env.TZ, 'UTC');
+    seenEnvs.push({ tzEnv: opts.env.TZ, processTz: process.env.TZ });
+    // Con TZ=UTC nel comando ps, lo stesso epoch formatta sempre identico in UTC.
+    const d = new Date(epochSec * 1000);
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const lstart = `${days[d.getUTCDay()]} ${months[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, ' ')} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())} ${d.getUTCFullYear()}`;
+    return { status: 0, stdout: `${state} ${lstart}\n` };
+  };
+  const makeExecSysctl = (uuid) => (bin, args) => {
+    assert.equal(bin, '/usr/sbin/sysctl');
+    assert.deepEqual(args, ['-n', 'kern.bootsessionuuid']);
+    return { status: 0, stdout: `${uuid}\n` };
+  };
+
+  const results = [];
+  const p = tmpPid();
+  try {
+    const seenEnvs = [];
+    for (const tz of ['America/New_York', 'Asia/Tokyo', 'Europe/Rome']) {
+      process.env.TZ = tz;
+      const v2 = readProcessStartV2(5150, {
+        platform: 'darwin',
+        kill0: () => {},
+        execPs: makeExecPs(seenEnvs),
+      });
+      results.push(v2);
+    }
+    assert.equal(seenEnvs.length, 3);
+    assert.deepEqual(results[0], { v: 1, platform: 'darwin', value: epochSec });
+    assert.deepEqual(results[1], results[0], 'stesso V2 sotto Asia/Tokyo');
+    assert.deepEqual(results[2], results[0], 'stesso V2 sotto Europe/Rome');
+
+    const bootV2 = readBootIdV2({
+      platform: 'darwin',
+      execSysctl: makeExecSysctl(bootUuidUpper),
+    });
+    assert.equal(bootV2, bootUuidLower, 'bootIdV2 normalizza kern.bootsessionuuid');
+
+    // writePidfile + inspectPidfile su Darwin simulato (nessun ps/sysctl reale)
+    writePidfile(p, 5150, 'node nexuscrew serve', {}, null, {
+      probeProcessStartImpl: () => ({ value: 'ps:Mon Jan  1 01:00:00 2024', cause: null }),
+      identityOpts: {
+        platform: 'darwin',
+        kill0: () => {},
+        execPs: makeExecPs(seenEnvs),
+        execSysctl: makeExecSysctl(bootUuidUpper),
+      },
+    });
+    const meta = readPidfile(p);
+    assert.deepEqual(meta.processStartV2, { v: 1, platform: 'darwin', value: epochSec });
+    assert.equal(meta.bootIdV2, bootUuidLower);
+
+    // Stesso boot e stessa nascita -> alive
+    const insAlive = inspectPidfile(p, {
+      killImpl: () => {},
+      identityOpts: {
+        platform: 'darwin',
+        kill0: () => {},
+        execPs: makeExecPs(seenEnvs, 'S'),
+        execSysctl: makeExecSysctl(bootUuidUpper),
+      },
+    });
+    assert.equal(insAlive.state, 'alive');
+
+    // Cambio bootIdV2 -> stale con proof 'boot'
+    const insReboot = inspectPidfile(p, {
+      killImpl: () => {},
+      identityOpts: {
+        platform: 'darwin',
+        kill0: () => {},
+        execPs: makeExecPs(seenEnvs, 'S'),
+        execSysctl: makeExecSysctl(altroBootLower),
+      },
+    });
+    assert.equal(insReboot.state, 'stale');
+    assert.equal(insReboot.proof, 'boot');
+
+    // Stessa nascita in stato zombie 'Z' su Darwin -> stale con proof 'zombie'
+    const insZombie = inspectPidfile(p, {
+      killImpl: () => {},
+      identityOpts: {
+        platform: 'darwin',
+        kill0: () => {},
+        execPs: makeExecPs(seenEnvs, 'Z'),
+        execSysctl: makeExecSysctl(bootUuidUpper),
+      },
+    });
+    assert.equal(insZombie.state, 'stale');
+    assert.equal(insZombie.proof, 'zombie');
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ;
+    else process.env.TZ = prevTz;
+    fs.rmSync(path.dirname(p), { recursive: true, force: true });
+  }
 });

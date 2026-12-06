@@ -30,13 +30,16 @@ function labelOf(event) {
   return event.text || '';
 }
 
-export default function VlNodeEvents({ token, nodeId, route = [], sessionKey = '', sospeso = false }) {
+export default function VlNodeEvents({ token, nodeId, route = [], sessionKey = '', sospeso = false, refreshSignal = 0 }) {
   const [events, setEvents] = useState([]);
   const [failed, setFailed] = useState(false);
   const cursor = useRef(0);
   // La richiesta in volo, se c'è (un oggetto per richiesta: identifica il giro
   // anche quando l'identità della sessione cambia sotto i piedi).
   const inVolo = useRef(null);
+  const tickRef = useRef(null);
+  const sospesoRef = useRef(sospeso);
+  sospesoRef.current = sospeso;
 
   // Il confine di sessione: identità del nodo e generazione. Cambia QUESTO, e
   // solo questo, la conversazione riparte da zero — un cursore vecchio
@@ -92,18 +95,29 @@ export default function VlNodeEvents({ token, nodeId, route = [], sessionKey = '
     // aggiornato".
     const safeTick = () => { tick().catch(() => {}); };
     // Ultimo dato noto: con il peer non corrente si legge UNA volta — per
-    // avere qualcosa da mostrare — e non si polla. Il primo giro non e' un
-    // poll: e' la lettura che rende possibile «l'ultimo dato noto». Gli eventi
-    // gia' letti e il cursore restano: si sospende la lettura, non si cancella
-    // il dato.
+    // avere qualcosa da mostrare — e non si polla (né si espone tickRef per
+    // refresh espliciti sulla vista sospesa). Gli eventi gia' letti e il
+    // cursore restano: si sospende la lettura, non si cancella il dato.
     if (sospeso) {
+      tickRef.current = null;
       safeTick();
       return () => { alive = false; };
     }
+    tickRef.current = safeTick;
     safeTick();
     const timer = setInterval(safeTick, POLL_MS);
-    return () => { alive = false; clearInterval(timer); };
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      if (tickRef.current === safeTick) tickRef.current = null;
+    };
   }, [token, nodeId, JSON.stringify(route), sessionKey, sospeso]);
+
+  useEffect(() => {
+    if (!sospesoRef.current && refreshSignal > 0 && typeof tickRef.current === 'function') {
+      tickRef.current();
+    }
+  }, [refreshSignal]);
 
   return (
     <div className="nc-vl-events">

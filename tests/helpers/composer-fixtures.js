@@ -1,12 +1,12 @@
 'use strict';
-// Synthetic composer fixtures for the 0.9.80 s2a composer parser (C6).
+// Synthetic composer fixtures for the composer parser.
 //
 // PROVENANCE — READ THIS BEFORE EXTENDING. Every fixture and contract in
-// this file is SYNTHETIC, authored for the test simulator of NexusCrew
-// 0.9.80 strato 2a. None of it qualifies a real client: the product ships
+// this file is SYNTHETIC and exercises the NexusCrew test simulator.
+// None of it qualifies a real client: the product ships
 // with an EMPTY contract registry, so a real Claude/Kimi composer resolves
-// 'unknown' and the delivery is conservatively skipped (declared limit of
-// 2a). Qualifying a real client requires a contract with verifiable
+// 'unknown' and the delivery is conservatively skipped.
+// Qualifying a real client requires a contract with verifiable
 // provenance (pinned renderer/version/theme, or authorized non-sensitive
 // samples) plus empty/placeholder/typed triples demonstrating the
 // distinction — synthetic fixtures alone never do. The simulator contract

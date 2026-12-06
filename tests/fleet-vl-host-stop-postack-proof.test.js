@@ -365,3 +365,194 @@ test('rifiuto protetto: nessun ripiego, nessun secondo stop, nessuna sonda in pi
   const dopoLoStop = r.chiamate.slice(r.chiamate.findIndex((a) => a[0] === 'internal') + 1);
   assert.deepEqual(dopoLoStop, [], 'nessun ripiego dopo il rifiuto');
 });
+
+// --- Il namespace dei pid che l'app non legge -----------------------------------
+//
+// Su un telefono l'app non legge /proc/<pid>/ns/pid: la lettura fallisce con
+// ENOENT e la tuple porta il marcatore android-no-pidns al posto dell'inode.
+// Qui gli osservatori sono quelli VERI del modulo, sul /proc finto qui sotto, e
+// la piattaforma e' quella che il modulo legge, sostituita per la durata della
+// chiamata. Su linux e macOS lo stesso /proc non produce nessuna tuple.
+
+// The host platform is read in a single place inside the module, so the
+// exception can be exercised without a phone: the value is replaced and restored
+// in a finally, never passed as a parameter. It stays replaced until the call is
+// over, because the module reads it again after every await.
+async function conPiattaforma(valore, fn) {
+  const desc = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: valore, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, 'platform', desc);
+  }
+}
+
+const MARCATORE = 'android-no-pidns';
+const UID_APP = 10475;
+const COORDINATORE = { pgid: 99999, sid: 99998 };
+
+// Il /proc visto da un'app: la riga di stat, lo status e il boot id si leggono.
+// Il namespace dei pid, dell'host come del nodo, risponde con l'inode quando
+// `ns` e' null, altrimenti con quell'errore. `mondo.vivo` dice se il processo
+// dell'host c'e' ancora.
+function fsProc({ vivo = true, ns = 'ENOENT' } = {}) {
+  const mondo = { vivo };
+  const letture = [];
+  const assente = (p) => { const e = new Error(`ENOENT: ${p}`); e.code = 'ENOENT'; return e; };
+  const stat = `${PID} (vl) S 1 ${PID} ${PID} 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 1234 1024 10 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n`;
+  return {
+    mondo,
+    letture,
+    readFileSync(p) {
+      letture.push(p);
+      if (p === '/proc/sys/kernel/random/boot_id') return `${BOOT}\n`;
+      if (p === `/proc/${PID}/stat` && mondo.vivo) return stat;
+      if (p === `/proc/${PID}/status` && mondo.vivo) {
+        return `Name:\tvl\nState:\tS (sleeping)\nPid:\t${PID}\nUid:\t${UID_APP}\t${UID_APP}\t${UID_APP}\t${UID_APP}\n`;
+      }
+      throw assente(p);
+    },
+    statSync(p) {
+      letture.push(p);
+      if (p === `/proc/${PID}/ns/pid` || p === '/proc/self/ns/pid') {
+        if (ns) { const e = new Error(`${ns}: ${p}`); e.code = ns; throw e; }
+        return { ino: Number(NS) };
+      }
+      throw assente(p);
+    },
+  };
+}
+
+// Un giro completo: la qualifica dell'isolamento, lo stop protetto e la prova
+// dell'uscita dopo l'ack, tutti sugli osservatori veri e sul /proc finto.
+async function giro(fx, procFs, piattaforma) {
+  const comandi = [];
+  const uscite = [];
+  let ora = PARTENZA;
+  const spawnImpl = (_bin, args) => {
+    comandi.push(args.slice());
+    if (args[0] === 'host' && args[1] === 'status') {
+      // Vivo finche' lo stop non lo chiude: da li' in poi e' none.
+      return proc(comandi.some((a) => a[0] === 'internal') ? NONE : VIVO);
+    }
+    if (args[0] === 'internal' && args[1] === 'host-stop') {
+      // L'host esce: il kernel non lo ha piu'.
+      procFs.mondo.vivo = false;
+      return proc(ACK);
+    }
+    throw new Error(`comando imprevisto: ${args.join(' ')}`);
+  };
+  return conPiattaforma(piattaforma, async () => {
+    const quali = await host.qualificaIsolamentoHost({
+      stateDir: fx.base, record: fx.record, bin: fx.bin, instanceId: OWNER,
+      budgetMs: 3000, monoNow: () => ora, spawnImpl,
+      osservaPeer: (pid, instanceId) => host.osservaPeerKernel(pid, instanceId, procFs),
+      identitaNodo: () => host.identitaNodoKernel(procFs),
+      identitaCoordinatore: () => COORDINATORE,
+    });
+    const fermato = await host.fermaHost({
+      record: fx.record, bin: fx.bin, budgetMs: 3000, monoNow: () => ora,
+      deadlineAt: PARTENZA + 3000, attesaImpl: async (ms) => { ora += Math.max(1, ms); },
+      spawnImpl, isolamento: 'isolato', probeIniziale: quali.probe,
+      osservaKernel: (pid, instanceId) => {
+        const letto = host.osservatoreKernel(procFs)(pid, instanceId);
+        uscite.push(letto);
+        return letto;
+      },
+      identitaNodo: () => host.identitaNodoKernel(procFs),
+    });
+    return { comandi, uscite, quali, fermato };
+  });
+}
+
+test('android: osservaPeerKernel, osservatoreKernel, qualificaIsolamentoHost, fermaHost --expected e uscitaProvata coerenti con ENOENT su ns/pid', async (t) => {
+  const fx = crea(t, { identita: { pidNamespaceInode: MARCATORE, uid: UID_APP } });
+  const procFs = fsProc();
+  const r = await giro(fx, procFs, 'android');
+  assert.equal(r.quali.isolamento, 'isolato', 'la tuple col marcatore vale come prova su android');
+  assert.equal(r.quali.motivo, 'isolato');
+  assert.equal(r.fermato.outcome, 'host-stopped-clean');
+  assert.equal(r.fermato.via, 'internal');
+  const stop = r.comandi.find((a) => a[0] === 'internal');
+  assert.deepEqual(stop.slice(-2), ['--expected', `${PID}:${UID_APP}:1234:${BOOT}:${MARCATORE}:${PID}:${PID}`],
+    'lo stop protetto riceve la tuple col marcatore');
+  assert.deepEqual(r.uscite, [{ state: 'absent', node: { bootId: BOOT, pidNamespaceInode: MARCATORE } }],
+    'l uscita e provata nel dominio registrato, marcatore compreso');
+  // Il marcatore esce solo da un file che non c'e': entrambe le letture sono state
+  // chieste, e nessun giornale nasce dal giro.
+  assert.ok(procFs.letture.includes(`/proc/${PID}/ns/pid`), 'namespace dell host letto');
+  assert.ok(procFs.letture.includes('/proc/self/ns/pid'), 'namespace del nodo letto');
+  assert.deepEqual(eventiRecovery(fx.root), []);
+  // Un telefono che mostra il file dà l'inode, come sempre.
+  const conInode = await conPiattaforma('android', () => host.osservaPeerKernel(PID, OWNER, fsProc({ ns: null })));
+  assert.equal(conInode.pidNamespaceInode, NS);
+  // Fuori da android gli stessi valori non sono una prova.
+  assert.equal(host.validaHostIdentity(fx.record.hostIdentity), 'vita');
+});
+
+test('android: EACCES su ns/pid resta chiuso, niente osservazione e niente marcatore', async (t) => {
+  const fx = crea(t, { identita: { pidNamespaceInode: MARCATORE, uid: UID_APP } });
+  const procFs = fsProc({ ns: 'EACCES' });
+  const r = await conPiattaforma('android', async () => ({
+    peer: host.osservaPeerKernel(PID, OWNER, procFs),
+    osservazione: host.osservatoreKernel(procFs)(PID, OWNER),
+    nodo: host.identitaNodoKernel(procFs),
+    quali: await host.qualificaIsolamentoHost({
+      stateDir: fx.base, record: fx.record, bin: fx.bin, instanceId: OWNER,
+      budgetMs: 3000, monoNow: () => PARTENZA, spawnImpl: () => proc(VIVO),
+      osservaPeer: (pid, instanceId) => host.osservaPeerKernel(pid, instanceId, procFs),
+      identitaNodo: () => host.identitaNodoKernel(procFs),
+      identitaCoordinatore: () => COORDINATORE,
+    }),
+  }));
+  assert.equal(r.peer, null);
+  assert.deepEqual(r.osservazione, { state: 'unverifiable', reason: 'access' });
+  assert.equal(r.nodo, null);
+  assert.equal(r.quali.isolamento, 'ignoto');
+  assert.equal(r.quali.motivo, 'osservazione');
+});
+
+test('linux: osservaPeerKernel e osservatoreKernel rifiutano ENOENT su ns/pid', async (t) => {
+  // Il record porta il marcatore: su linux e macOS non e' un record attestato.
+  const fx = crea(t, { identita: { pidNamespaceInode: MARCATORE } });
+  const procFs = fsProc();
+  const conInode = host.osservaPeerKernel(PID, OWNER, fsProc({ ns: null }));
+  const conMarcatore = { ...conInode, pidNamespaceInode: MARCATORE };
+  for (const piattaforma of ['linux', 'darwin']) {
+    const r = await conPiattaforma(piattaforma, async () => {
+      const quali = (osserva) => host.qualificaIsolamentoHost({
+        stateDir: fx.base, record: fx.record, bin: fx.bin, instanceId: OWNER,
+        budgetMs: 3000, monoNow: () => PARTENZA, spawnImpl: () => proc(VIVO),
+        osservaPeer: osserva,
+        identitaNodo: () => host.identitaNodoKernel(fsProc({ ns: null })),
+        identitaCoordinatore: () => COORDINATORE,
+      });
+      return {
+        peer: host.osservaPeerKernel(PID, OWNER, procFs),
+        osservazione: host.osservatoreKernel(procFs)(PID, OWNER),
+        nodo: host.identitaNodoKernel(procFs),
+        peerColMarcatore: await quali(() => conMarcatore),
+        recordColMarcatore: await quali(() => conInode),
+      };
+    });
+    assert.equal(r.peer, null, piattaforma);
+    assert.deepEqual(r.osservazione, { state: 'unverifiable', reason: 'io' }, piattaforma);
+    assert.equal(r.nodo, null, piattaforma);
+    assert.equal(r.peerColMarcatore.isolamento, 'ignoto', `${piattaforma}: un peer col marcatore`);
+    assert.equal(r.peerColMarcatore.motivo, 'osservazione', piattaforma);
+    assert.equal(r.recordColMarcatore.isolamento, 'ignoto', `${piattaforma}: un record col marcatore`);
+    assert.equal(r.recordColMarcatore.motivo, 'identita', piattaforma);
+  }
+});
+
+test('linux: con l inode al suo posto il giro e quello di sempre', async (t) => {
+  const fx = crea(t, { identita: { uid: UID_APP } });
+  const procFs = fsProc({ ns: null });
+  const r = await giro(fx, procFs, 'linux');
+  assert.equal(r.quali.isolamento, 'isolato');
+  assert.equal(r.fermato.outcome, 'host-stopped-clean');
+  const stop = r.comandi.find((a) => a[0] === 'internal');
+  assert.deepEqual(stop.slice(-2), ['--expected', `${PID}:${UID_APP}:1234:${BOOT}:${NS}:${PID}:${PID}`]);
+  assert.deepEqual(r.uscite, [{ state: 'absent', node: { bootId: BOOT, pidNamespaceInode: NS } }]);
+});

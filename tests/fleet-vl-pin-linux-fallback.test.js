@@ -16,6 +16,8 @@ const radici = require('../lib/fleet/vl-roots.js');
 const F = require('./helpers/vl-pin-fixture.js');
 
 const MANIFEST_CAUSE = { code: 'PIN_MISMATCH', component: 'flock' };
+const MANIFEST_PRODUZIONE_PATH = path.join(__dirname, '..', 'lib', 'fleet', 'vl-claim-pin-manifest.json');
+const MANIFEST_PRODUZIONE_INIZIALE = fs.readFileSync(MANIFEST_PRODUZIONE_PATH);
 
 // La terna del pacchetto aggiornato, ciascuna con il suo manifest per-test.
 function terna() {
@@ -359,10 +361,13 @@ test('propagazione dello stop: pinRecovery e manifestCause attraversano eseguiSo
 });
 
 test('sha del manifest di produzione intatto: nessun test lo ha scritto', () => {
-  const p = path.join(__dirname, '..', 'lib', 'fleet', 'vl-claim-pin-manifest.json');
-  const manifesto = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const corrente = fs.readFileSync(MANIFEST_PRODUZIONE_PATH);
+  assert.ok(corrente.equals(MANIFEST_PRODUZIONE_INIZIALE), 'nessun test ha scritto il manifest di produzione');
+  const manifesto = JSON.parse(corrente.toString('utf8'));
+  assert.equal(manifesto.v, 2);
   assert.equal(manifesto.platform, 'linux-x64');
   assert.equal(manifesto.flock.source, '/usr/bin/flock');
-  assert.equal(manifesto.flock.sha256, F.sistema().sha256, 'il manifest descrive la flock del container');
-  assert.equal(manifesto.flock.version, F.sistema().version);
+  assert.match(manifesto.flock.sha256, /^[0-9a-f]{64}$/);
+  assert.match(manifesto.flock.version, /^\d+\.\d+\.\d+$/);
+  assert.match(manifesto.helper.sha256, /^[0-9a-f]{64}$/);
 });

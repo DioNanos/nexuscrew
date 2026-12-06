@@ -320,7 +320,7 @@ exec ${TMUX} -f ${JSON.stringify(path.join(root, 'tmux-osserva.conf'))} "$@"
   assert.equal(String(ctx1.serverRoot).includes('nc-vl-cap-'), false);
   assert.equal(ctx1.hostIdentity && ctx1.hostIdentity.state, 'live');
   assert.equal(tickets.length, 1, 'un solo ticket al primo up');
-  // Strato 2c: `up` risponde subito dal record canonico; la consegna completa
+  // `up` risponde subito dal record canonico; la consegna completa
   // si osserva dopo, con attesa BOUNDED del terminale `submitted` della STESSA
   // tupla (launchId del payload, generazione 0) e prova che il bootstrap e'
   // arrivato UNA sola volta al modello controllato — tutto PRIMA del down.

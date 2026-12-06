@@ -1269,7 +1269,7 @@ test('down con has-session in timeout dopo l uscita provata e sessione ancora vi
   await assert.rejects(() => w.runtime.up('CellaAtt'), (e) => e.status === 409 && e.fleetCode === 'STOP_UNKNOWN');
 });
 
-// --- S3 (decisione 1): lettura corrente vs prova nuova ---------------------
+// --- lettura corrente vs prova nuova ---------------------
 
 test('lettura della sessione in timeout: SESSION_UNKNOWN, mai assenza inventata', async (t) => {
   const w = creaMondo(t);

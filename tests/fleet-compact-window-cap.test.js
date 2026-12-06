@@ -1,5 +1,5 @@
 'use strict';
-// 0.9.83 strato S7 — la finestra di auto-compattazione passata a Claude Code
+// La finestra di auto-compattazione passata a Claude Code
 // non può superare 1.000.000: sopra quel valore Claude Code avverte a ogni
 // avvio («too large») e usa comunque il massimo. Si limita SOLO il valore
 // passato a Claude Code; le finestre piccole NON si alzano (una finestra di
